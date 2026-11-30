@@ -1,0 +1,91 @@
+# Builds the StepUp iPhone install file (StepUp.ipa) for free on GitHub's Mac computers.
+# The file is NOT signed for the App Store. You sign it on your own iPhone with a free
+# Apple ID using Sideloadly / SideStore (see INSTALL-IPHONE.md).
+#
+# Runs when you press "Run workflow" on the Actions tab, or when main changes.
+# Private repos get a limited number of free Mac minutes per month, so it does not
+# run on every small push to other branches.
+name: Build iPhone app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: write   # needed to publish the .ipa as a Release
+
+concurrency:
+  group: build-iphone
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install packages
+        run: npm ci --legacy-peer-deps
+
+      - name: Generate the iPhone project
+        run: npx expo prebuild --platform ios --clean --no-install
+        env:
+          CI: 1
+
+      - name: Install iPhone libraries (CocoaPods)
+        run: cd ios && pod install
+
+      - name: Build the app (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -workspace ios/StepUp.xcworkspace \
+            -scheme StepUp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -n 80
+
+      - name: Package StepUp.ipa
+        run: |
+          APP=build/Build/Products/Release-iphoneos/StepUp.app
+          test -d "$APP"
+          # Embed the Apple Health permission in a placeholder signature, so the
+          # signing tool on your PC keeps it when it signs with your Apple ID.
+          codesign --force --sign - --entitlements ios/StepUp/StepUp.entitlements "$APP"
+          codesign -d --entitlements - "$APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          (cd out && zip -qry ../StepUp.ipa Payload)
+          ls -lh StepUp.ipa
+
+      - name: Keep the file on this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: StepUp-ipa
+          path: StepUp.ipa
+          retention-days: 30
+
+      - name: Publish as a Release (easy download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./app.json').expo.version")
+          TAG="iphone-${VERSION}-build${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" StepUp.ipa \
+            --title "StepUp for iPhone ${VERSION} (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Download StepUp.ipa below and install it with Sideloadly. See INSTALL-IPHONE.md." \
+            --latest
