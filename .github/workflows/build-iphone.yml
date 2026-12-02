@@ -22,8 +22,8 @@ concurrency:
 
 jobs:
   build:
-    # Intel Mac pool: the Apple-chip pool was too busy to start our job (Dec 2026).
-    runs-on: macos-15-intel
+    # macOS 26 image: Expo SDK 58 needs Xcode 26.4 or newer (26.3 fails in expo-modules-jsi).
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
