@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Intel Mac pool: the Apple-chip pool was too busy to start our job (Dec 2026).
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -32,8 +33,12 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Use the newest Xcode on the machine
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          X=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$X"
+          xcodebuild -version
 
       - name: Install packages
         run: npm ci --legacy-peer-deps
