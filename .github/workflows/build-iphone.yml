@@ -38,6 +38,7 @@ jobs:
           ls -d /Applications/Xcode*.app || true
           X=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
           sudo xcode-select -s "$X"
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
 
       - name: Install packages
@@ -63,7 +64,7 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > xcodebuild.log 2>&1 || {
-              echo "---- errors ----"; grep -nE "error:|\[ExpoModulesJSI\]|fatal|requires Xcode|Swift" xcodebuild.log | head -150
+              echo "---- errors ----"; grep -nE "(^|: )error:|\[ExpoModulesJSI\]|fatal error|BUILD FAILED" xcodebuild.log | cut -c1-600 | head -80
               echo "---- last lines ----"; tail -n 40 xcodebuild.log; exit 1; }
           tail -n 20 xcodebuild.log
 
