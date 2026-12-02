@@ -62,7 +62,18 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tail -n 80
+            build > xcodebuild.log 2>&1 || {
+              echo "---- errors ----"; grep -nE "error:|\[ExpoModulesJSI\]|fatal|requires Xcode|Swift" xcodebuild.log | head -150
+              echo "---- last lines ----"; tail -n 40 xcodebuild.log; exit 1; }
+          tail -n 20 xcodebuild.log
+
+      - name: Save the build log if it failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+          retention-days: 7
 
       - name: Package StepUp.ipa
         run: |
