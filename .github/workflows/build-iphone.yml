@@ -22,8 +22,8 @@ concurrency:
 
 jobs:
   build:
-    # macOS 26 image: Expo SDK 58 needs Xcode 26.4 or newer (26.3 fails in expo-modules-jsi).
-    runs-on: macos-26
+    # Intel Mac pool: GitHub's Apple-chip Macs would not start our jobs (Dec 2026).
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +43,15 @@ jobs:
 
       - name: Install packages
         run: npm ci --legacy-peer-deps
+
+      - name: Let expo-modules-jsi compile with Xcode 26.3
+        # Xcode 26.3 (newest on these machines) reports one data-race check in
+        # expo-modules-jsi as an error under Swift 6 rules. Swift 5 rules make it
+        # a warning. This only changes the copy downloaded for this build.
+        run: |
+          F=node_modules/expo-modules-jsi/apple/Package.swift
+          sed -i '' 's/swiftLanguageModes: \[.v6\]/swiftLanguageModes: [.v5]/' "$F"
+          grep -n "swiftLanguageModes" "$F"
 
       - name: Generate the iPhone project
         run: npx expo prebuild --platform ios --clean --no-install
