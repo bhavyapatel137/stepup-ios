@@ -40,5 +40,5 @@ yarn-error.*
 /ios
 /android
 
-# EAS signing settings for the StepUp Test app: written on the build machine from a secret, never committed
+# EAS signing settings for the test app: written on the build machine from a secret, never committed
 credentials.json

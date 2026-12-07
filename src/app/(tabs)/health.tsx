@@ -1,12 +1,11 @@
-// Health: heart rate, resting heart rate, blood oxygen (SpO₂) and sleep from a smartwatch/ring.
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Button, Card, colors, Muted, Title } from '@/components/ui';
+import { Button, Card, colors, Muted, SectionTitle, Title } from '@/components/ui';
 import { provider } from '@/lib/steps/provider';
 import { formatSleep, restingHrLevel, sleepLevel, spo2Level, type Level, type Vitals } from '@/lib/vitals';
 
-const toneColor: Record<Level['tone'], string> = { good: colors.brand, ok: colors.warn, warn: colors.danger };
+const toneColor: Record<Level['tone'], string> = { good: '#16A34A', ok: colors.warn, warn: colors.danger };
 const time = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
 const dayTime = (iso: string) => {
   const d = new Date(iso);
@@ -15,7 +14,7 @@ const dayTime = (iso: string) => {
 };
 
 export default function Health() {
-  const [v, setV] = useState<Vitals | null | undefined>(undefined); // undefined = loading, null = not supported
+  const [v, setV] = useState<Vitals | null | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -31,7 +30,6 @@ export default function Health() {
     }
   }, []);
 
-  // Load when opened, then refresh every minute while the tab is open.
   useFocusEffect(
     useCallback(() => {
       load();
@@ -50,15 +48,17 @@ export default function Health() {
   return (
     <ScrollView
       style={{ backgroundColor: colors.bg }}
-      contentContainerStyle={{ padding: 16 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} />}
+      contentContainerStyle={{ padding: 16, paddingTop: 10 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} tintColor={colors.brand} />}
     >
+      <SectionTitle>Health</SectionTitle>
+
       {v === null && (
         <Card>
           <Title>Health needs the phone app</Title>
           <Muted>
             Heart rate, blood oxygen and sleep are read from Apple Health or Health Connect, which websites can't access. They're
-            available in the StepUp Android app (and the iPhone app once it's on TestFlight).
+            available in the Streakr Android app (and the iPhone app once it's on TestFlight).
           </Muted>
         </Card>
       )}
@@ -80,7 +80,7 @@ export default function Health() {
         <>
           <Card>
             <View style={s.head}>
-              <Title>❤️ Heart rate</Title>
+              <Title>Heart rate</Title>
               {v.heartRate && <Muted>{dayTime(v.heartRate.latest.time)}</Muted>}
             </View>
             {v.heartRate ? (
@@ -101,7 +101,7 @@ export default function Health() {
 
           <Card>
             <View style={s.head}>
-              <Title>🫁 Blood oxygen (SpO₂)</Title>
+              <Title>Blood oxygen (SpO₂)</Title>
               {v.spo2 && <Muted>{dayTime(v.spo2.latest.time)}</Muted>}
             </View>
             {v.spo2 ? (
@@ -124,7 +124,7 @@ export default function Health() {
 
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <Card style={{ flex: 1 }}>
-              <Title>💤 Sleep</Title>
+              <Title>Sleep</Title>
               {v.sleep ? (
                 <>
                   <Text style={s.mid}>{formatSleep(v.sleep.minutes)}</Text>
@@ -138,7 +138,7 @@ export default function Health() {
               )}
             </Card>
             <Card style={{ flex: 1 }}>
-              <Title>🫀 Resting HR</Title>
+              <Title>Resting HR</Title>
               {v.restingHr ? (
                 <>
                   <Text style={s.mid}>
@@ -155,7 +155,7 @@ export default function Health() {
 
           <Muted>
             From {v.source}. Updates every minute while this tab is open; pull down to refresh.{'\n'}
-            StepUp is not a medical device. These figures are for general wellness only. If you feel unwell or a reading worries you,
+            Streakr is not a medical device. These figures are for general wellness only. If you feel unwell or a reading worries you,
             consult a doctor.
           </Muted>
         </>
@@ -186,7 +186,7 @@ function LevelTag({ level }: { level: Level }) {
 
 const s = StyleSheet.create({
   head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline' },
-  big: { fontSize: 46, fontWeight: '800', color: colors.text },
+  big: { fontSize: 46, fontWeight: '800', color: colors.text, letterSpacing: -1 },
   mid: { fontSize: 26, fontWeight: '800', color: colors.text, marginVertical: 2 },
   unit: { fontSize: 16, fontWeight: '600', color: colors.muted },
   row: { flexDirection: 'row', marginTop: 10 },

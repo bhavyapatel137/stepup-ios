@@ -1,4 +1,4 @@
-// Turns this repo's app.json into the separate "StepUp Test" Android app, on the build machine only.
+// Turns this repo's app.json into the separate "Streakr Test" Android app, on the build machine only.
 //   node scripts/android-test-config.mjs apply   → rewrite app.json for the test app (not committed)
 //   node scripts/android-test-config.mjs save-id → copy the EAS project id that `eas init` wrote into app.json
 //                                                 back into variants/android-test.json (committed by the workflow)

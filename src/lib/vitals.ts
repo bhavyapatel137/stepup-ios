@@ -1,7 +1,7 @@
 // Health vitals (heart rate, resting heart rate, blood oxygen, sleep).
 // Pure helpers, no React Native imports, so they can be unit-tested.
 // These come from a smartwatch/ring via Health Connect or Apple Health; phones alone don't measure them.
-// StepUp is not a medical device: figures are for general wellness only.
+// Streakr is not a medical device: figures are for general wellness only.
 
 export type Reading = { value: number; time: string }; // ISO time
 

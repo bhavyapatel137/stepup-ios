@@ -50,7 +50,7 @@ export function UpdateBanner() {
       }
       try {
         if (Platform.OS === 'android' && API_BASE) {
-          // The separate StepUp Test app reads its own file, so it never offers Jainil's APK.
+          // The separate test app reads its own file, so it never offers Jainil's APK.
           const file = (Constants.expoConfig?.extra as { appVersionFile?: string } | undefined)?.appVersionFile ?? 'app-version.json';
           const remote = (await (await fetch(`${API_BASE}/${file}`, { cache: 'no-store' })).json()) as Remote;
           const installed = Updates.runtimeVersion ?? Constants.expoConfig?.version ?? '0.0.0';
@@ -80,7 +80,7 @@ export function UpdateBanner() {
     return (
       <View style={[s.bar, place, { backgroundColor: '#1D4ED8' }]}>
         <Text style={s.text}>
-          New StepUp {apk.version} available{apk.notes ? `: ${apk.notes}` : ''}. Download and tap Update; your data stays.
+          New Streakr {apk.version} available{apk.notes ? `: ${apk.notes}` : ''}. Download and tap Update; your data stays.
         </Text>
         <Pressable style={s.btn} onPress={() => Linking.openURL(apk.url)}>
           <Text style={s.btnText}>Download</Text>
@@ -94,7 +94,7 @@ export function UpdateBanner() {
 
   return (
     <View style={[s.bar, place]}>
-      <Text style={s.text}>A new version of StepUp is ready.</Text>
+      <Text style={s.text}>A new version of Streakr is ready.</Text>
       <Pressable style={s.btn} onPress={() => Updates.reloadAsync().catch(() => setHidden(true))}>
         <Text style={s.btnText}>Restart</Text>
       </Pressable>
@@ -110,18 +110,18 @@ const s = StyleSheet.create({
     position: 'absolute',
     left: 12,
     right: 12,
-    borderRadius: 14,
+    borderRadius: 16,
     elevation: 6,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 3 },
+    shadowColor: '#EA580C',
+    shadowOpacity: 0.25,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     backgroundColor: colors.brand,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 12,
   },
   text: { flex: 1, color: '#fff', fontSize: 13, fontWeight: '600' },
   btn: { backgroundColor: '#fff', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 6 },

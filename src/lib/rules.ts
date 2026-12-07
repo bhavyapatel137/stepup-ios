@@ -1,4 +1,4 @@
-// Business rules for StepUp. Pure TypeScript, no React Native imports,
+// Business rules for Streakr. Pure TypeScript, no React Native imports,
 // so it can be unit-tested with `npm test` (Node's built-in test runner).
 //
 // Guardrails carried over from the Project Run planning chat (to be confirmed
@@ -41,6 +41,11 @@ export type DaySteps = {
   source: string;
   /** Active calories burned from the health store (kcal). null = not available. */
   activeKcal?: number | null;
+  /** Raw samples, kept so the GPS movement check can look at when steps happened. Not stored. */
+  samples?: StepSample[];
+  /** Steps removed by the GPS movement check (vehicle rides, phone shaking, fake GPS). */
+  gpsExcluded?: number;
+  gps?: import('./gps.ts').GpsDayCheck;
 };
 
 export function cadencePerMinute(s: StepSample): number {
@@ -63,7 +68,7 @@ export function classifySamples(samples: StepSample[]): { manual: number; suspic
 }
 
 export function verifiedSteps(d: DaySteps): number {
-  return Math.max(0, Math.round(d.total - d.manual - d.suspicious));
+  return Math.max(0, Math.round(d.total - d.manual - d.suspicious - (d.gpsExcluded ?? 0)));
 }
 
 // ---------- Estimates (display only, never used to decide a challenge) ----------
@@ -120,7 +125,19 @@ export type Workout = {
   activeSec: number;
   steps: number;
   kcal: number;
+  /** GPS-tracked workouts (walk, run, cycling) only. */
+  distanceM?: number;
+  avgKmh?: number;
+  maxKmh?: number;
+  /** Simplified route as [lat, lon] pairs. */
+  route?: [number, number][];
+  verdict?: import('./gps.ts').WorkoutVerdict;
 };
+
+/** Workouts that record a GPS route. */
+export const GPS_WORKOUTS: WorkoutType[] = ['walk', 'run', 'cycling'];
+/** Workouts where the phone can stay in one place while steps are counted. */
+export const STATIONARY_WORKOUTS: WorkoutType[] = ['treadmill', 'gym', 'hiit', 'yoga', 'other'];
 
 export function metFor(type: WorkoutType): number {
   return WORKOUT_TYPES.find((w) => w.id === type)?.met ?? 4;

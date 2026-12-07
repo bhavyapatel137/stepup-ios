@@ -1,7 +1,7 @@
 {
-  "_about": "Settings for the separate 'StepUp Test' Android app (Bhavya's own build, installs next to Jainil's StepUp). Applied only by .github/workflows/android-test.yml via scripts/android-test-config.mjs; app.json itself is unchanged. projectId is filled in automatically on the first workflow run. apiUrl is Bhavya's own Render server.",
-  "name": "StepUp Test",
-  "slug": "stepup-test",
+  "_about": "Settings for Bhavya's own Android app 'Streakr Test' (a copy of Jainil's Streakr; installs next to it). Applied only on the build machine by .github/workflows/android-test.yml via scripts/android-test-config.mjs, so app.json stays the same as Jainil's and his changes can be pulled in easily. projectId is filled in automatically on the first run. apiUrl is Bhavya's own Render server; the iPhone build uses it too.",
+  "name": "Streakr Test",
+  "slug": "streakr-test",
   "version": "1.0.0",
   "androidPackage": "com.bhavyapatel137.stepuptest",
   "projectId": "",

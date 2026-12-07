@@ -60,10 +60,10 @@ export default function RunRooms() {
       setRooms(list);
       setError(null);
     } catch (e) {
-      // An older StepUp server without run rooms answers 404.
+      // An older server without run rooms answers 404.
       setError(
         e instanceof ApiError && e.status === 404
-          ? "Run rooms aren't switched on for this server yet. Use the StepUp Test app."
+          ? "Run rooms aren't switched on for this server yet. Update the app and server."
           : e instanceof Error
             ? e.message
             : String(e),
@@ -238,7 +238,7 @@ export default function RunRooms() {
             ))}
           </View>
           <Muted>
-            Finish a run: that run's deposit comes back to you, plus points. Miss it: that run's deposit is kept by StepUp, never given to
+            Finish a run: that run's deposit comes back to you, plus points. Miss it: that run's deposit is kept by Streakr, never given to
             other runners. Free runners earn exactly the same points.
           </Muted>
 

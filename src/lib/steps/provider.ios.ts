@@ -110,7 +110,7 @@ export const provider: StepProvider = {
       // No calorie access: the app falls back to its own estimate.
     }
 
-    return { date: dateKey(start), total, manual, suspicious, source: 'Apple Health', activeKcal };
+    return { date: dateKey(start), total, manual, suspicious, source: 'Apple Health', activeKcal, samples };
   },
 
   openSettings() {

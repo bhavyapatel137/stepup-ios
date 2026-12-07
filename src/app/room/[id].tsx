@@ -3,17 +3,19 @@ import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { Platform, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
-import { Button, Card, Chip, colors, confirm, Muted, TestModeBanner, Title } from '@/components/ui';
+import { Button, Card, Chip, colors, confirm, Muted, notify, TestModeBanner, Title } from '@/components/ui';
 import { API_BASE } from '@/lib/account';
 import { getRoom, leaveRoom, setRoomDeposit, type RoomDetail } from '@/lib/rooms';
+import { startRoute } from '@/lib/movement';
 import { dateKey, parseKey } from '@/lib/rules';
+import { useStore } from '@/lib/store';
 import { countdown, depositLabel, formatTime, maxPoints, nextRun, RUN_DEPOSITS, scheduleLabel, START_WINDOW_MIN } from '@/lib/runRooms';
 
 const appLink = () => (Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : API_BASE);
 
 function inviteText(r: RoomDetail, link: string): string {
   return (
-    `Run with me on StepUp 🏃 "${r.name}": ${r.distanceKm} km at ${formatTime(r.startMin)}, ${scheduleLabel(r.schedule)}.\n` +
+    `Run with me on Streakr 🏃 "${r.name}": ${r.distanceKm} km at ${formatTime(r.startMin)}, ${scheduleLabel(r.schedule)}.\n` +
     `Room code: ${r.code}\nJoin free, or add a deposit to keep yourself honest.\nApp: ${link}`
   );
 }
@@ -26,6 +28,7 @@ export default function RoomScreen() {
   const [copied, setCopied] = useState(false);
   const [editDeposit, setEditDeposit] = useState(false);
   const [now, setNow] = useState(() => new Date());
+  const { state, startWorkout } = useStore();
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -79,6 +82,16 @@ export default function RoomScreen() {
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  // Starts a GPS run on the Workout screen (route, distance, pace and the anti-cheat check).
+  const startRun = async () => {
+    if (!state.activeWorkout) {
+      const err = await startRoute();
+      if (err) notify(`${err}\n\nThe run will be recorded without GPS.`);
+      startWorkout('run');
+    }
+    router.navigate('/workout');
   };
 
   const leave = () =>
@@ -135,9 +148,14 @@ export default function RoomScreen() {
                 <Text style={s.nextVal}>All runs done 🎉</Text>
               )}
             </View>
-            <Button label="Start run (GPS tracking coming soon)" disabled onPress={() => {}} />
+            {next?.open ? (
+              <Button label={state.activeWorkout ? 'Go to my run' : `▶  Start ${r.distanceKm} km run`} onPress={startRun} />
+            ) : (
+              <Button label={next ? `Start opens at ${formatTime(r.startMin)}` : 'Room finished'} disabled onPress={() => {}} />
+            )}
             <Muted>
-              Run tracking with GPS comes in the next app update. Until then no run is marked missed and no deposit is kept.
+              Your run is recorded with GPS on the Workout screen. Room runs are not settled yet, so no run is marked missed and no deposit
+              is kept.
             </Muted>
           </Card>
 
@@ -146,7 +164,7 @@ export default function RoomScreen() {
             <Text style={s.depositBig}>{r.myDeposit ? `${depositLabel(r.myDeposit)} per run` : 'Free: no deposit'}</Text>
             <Muted>
               {r.myDeposit
-                ? `${depositLabel(r.myDeposit * runs)} over ${runs} runs. Finish a run and that run's deposit comes back to you. Miss it and that run's deposit is kept by StepUp; it never goes to other runners.`
+                ? `${depositLabel(r.myDeposit * runs)} over ${runs} runs. Finish a run and that run's deposit comes back to you. Miss it and that run's deposit is kept by Streakr; it never goes to other runners.`
                 : 'You earn exactly the same points as runners with a deposit.'}
             </Muted>
             <Muted>Up to {maxPoints(runs, r.weeks)} points: 10 a run, +20 for every full week.</Muted>
@@ -169,7 +187,7 @@ export default function RoomScreen() {
             <Text style={s.code} onPress={copyCode}>
               {r.code}
             </Text>
-            <Muted>{copied ? 'Copied ✓' : 'Tap the code to copy. Friends open StepUp → Run → Join with code.'}</Muted>
+            <Muted>{copied ? 'Copied ✓' : 'Tap the code to copy. Friends open Streakr → Run → Join with code.'}</Muted>
             <Button label="Share on WhatsApp / anywhere" onPress={share} />
           </Card>
 

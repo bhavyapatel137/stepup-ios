@@ -2,8 +2,11 @@
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Button, Card, colors, confirm, Muted, Title } from '@/components/ui';
-import { dateKey, formatDuration, workoutKcal, WORKOUT_TYPES, type WorkoutType } from '@/lib/rules';
+import { RouteTrail } from '@/components/RouteTrail';
+import { Button, Card, colors, confirm, Muted, notify, SectionTitle, Title } from '@/components/ui';
+import { formatPace, trackStats, VERDICT_TEXT, type GpsPoint } from '@/lib/gps';
+import { readRoute, startRoute, stopRoute } from '@/lib/movement';
+import { dateKey, formatDuration, GPS_WORKOUTS, workoutKcal, WORKOUT_TYPES, type WorkoutType } from '@/lib/rules';
 import { activeSeconds, useStore, type ActiveWorkout } from '@/lib/store';
 import { useLiveSteps } from '@/lib/useLiveSteps';
 
@@ -22,7 +25,8 @@ function Picker() {
   const weekKcal = week.reduce((s, w) => s + w.kcal, 0);
 
   return (
-    <ScrollView style={{ backgroundColor: colors.bg }} contentContainerStyle={{ padding: 16 }}>
+    <ScrollView style={{ backgroundColor: colors.bg }} contentContainerStyle={{ padding: 16, paddingTop: 10 }}>
+      <SectionTitle>Workout</SectionTitle>
       <Card>
         <Title>Start a workout</Title>
         <View style={s.grid}>
@@ -39,10 +43,23 @@ function Picker() {
             </Pressable>
           ))}
         </View>
-        <Button label="▶  Start" onPress={() => startWorkout(type)} />
+        <Button
+          label="▶  Start"
+          onPress={async () => {
+            if (GPS_WORKOUTS.includes(type)) {
+              const err = await startRoute();
+              if (err) notify(`${err}
+
+The workout will run without GPS.`);
+            }
+            startWorkout(type);
+          }}
+        />
         <Muted>
-          Keep your phone in your pocket for steps (treadmill, walking). Calories are estimated from the activity, time and your weight
-          (set in Profile: {state.profile.weightKg} kg).
+          {GPS_WORKOUTS.includes(type)
+            ? 'GPS records your route, distance and pace, and checks the steps match real movement. '
+            : 'Keep your phone in your pocket for steps. '}
+          Calories are estimated from the activity, time and your weight (set in Profile: {state.profile.weightKg} kg).
         </Muted>
       </Card>
 
@@ -68,12 +85,25 @@ function Picker() {
               style={s.hRow}
               onLongPress={() => confirm('Delete workout?', `${t?.label} · ${when}`, 'Delete', () => deleteWorkout(w.id))}
             >
-              <Text style={{ fontSize: 22, marginRight: 10 }}>{t?.emoji}</Text>
+              {w.route && w.route.length > 1 ? (
+                <View style={{ marginRight: 10 }}>
+                  <RouteTrail route={w.route} size={48} dots={false} />
+                </View>
+              ) : (
+                <Text style={{ fontSize: 22, marginRight: 10 }}>{t?.emoji}</Text>
+              )}
               <View style={{ flex: 1 }}>
                 <Text style={s.hTitle}>{t?.label}</Text>
                 <Muted>
                   {when} · {formatDuration(w.activeSec)} · {w.steps.toLocaleString('en-IN')} steps
+                  {w.distanceM !== undefined ? ` · ${(w.distanceM / 1000).toFixed(2)} km` : ''}
                 </Muted>
+                {w.verdict && w.verdict !== 'no-gps' && (
+                  <Text style={[s.verdict, { color: w.verdict === 'ok' ? '#16A34A' : colors.danger }]}>
+                    {w.verdict === 'ok' ? '✓ ' : '⚠ '}
+                    {VERDICT_TEXT[w.verdict]}
+                  </Text>
+                )}
               </View>
               <Text style={s.hKcal}>{w.kcal} kcal</Text>
             </Pressable>
@@ -97,11 +127,21 @@ function Running({ w }: { w: ActiveWorkout }) {
   const pausedSteps = useRef(0);
   const pausedAtLive = useRef<number | null>(null);
   const [saving, setSaving] = useState(false);
+  const gpsOn = GPS_WORKOUTS.includes(w.type);
+  const [route, setRoute] = useState<GpsPoint[]>([]);
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    if (!gpsOn) return;
+    const read = () => readRoute().then(setRoute).catch(() => {});
+    read();
+    const t = setInterval(read, 2000);
+    return () => clearInterval(t);
+  }, [gpsOn]);
 
   useEffect(() => {
     if (w.pausedAt) pausedAtLive.current = live;
@@ -119,11 +159,23 @@ function Running({ w }: { w: ActiveWorkout }) {
   const kcal = workoutKcal(w.type, secs, state.profile.weightKg);
   const paused = !!w.pausedAt;
 
+  const stats = trackStats(route);
+  const last = route[route.length - 1];
+  const gpsFresh = last && now - last.t < 15_000;
+  const trail = route.filter((p) => (p.acc ?? 0) <= 50).map((p) => [p.lat, p.lon] as [number, number]);
+
   const finish = async () => {
     setSaving(true);
-    await finishWorkout(steps); // the saved workout appears at the top of History
+    const finalRoute = gpsOn ? await stopRoute().catch(() => route) : undefined;
+    await finishWorkout(steps, finalRoute); // the saved workout appears at the top of History
     setSaving(false);
   };
+
+  const discard = () =>
+    confirm('Discard workout?', 'This workout will not be saved.', 'Discard', () => {
+      if (gpsOn) stopRoute().catch(() => {});
+      discardWorkout();
+    });
 
   return (
     <ScrollView style={{ backgroundColor: colors.bg }} contentContainerStyle={{ padding: 16 }}>
@@ -133,10 +185,36 @@ function Running({ w }: { w: ActiveWorkout }) {
         <Text style={[s.timer, paused && { color: colors.muted }]}>{formatDuration(secs)}</Text>
         <Text style={[s.state, { color: paused ? colors.warn : colors.brand }]}>{paused ? '⏸ Paused' : '● Recording'}</Text>
         <View style={s.row}>
-          <Big value={kcal.toLocaleString('en-IN')} label="kcal (est.)" color="#B54708" />
+          <Big value={kcal.toLocaleString('en-IN')} label="kcal (est.)" color={colors.warn} />
           <Big value={Platform.OS === 'web' ? '—' : steps.toLocaleString('en-IN')} label="steps (live)" color={colors.text} />
         </View>
+        {gpsOn && (
+          <View style={[s.row, { marginTop: 14 }]}>
+            <Big value={(stats.distanceM / 1000).toFixed(2)} label="km (GPS)" color={colors.brand} />
+            <Big
+              value={w.type === 'cycling' ? stats.avgKmh.toFixed(1) : formatPace(stats.distanceM, stats.durationSec)}
+              label={w.type === 'cycling' ? 'avg km/h' : 'pace /km'}
+              color={colors.text}
+            />
+          </View>
+        )}
       </Card>
+
+      {gpsOn && (
+        <Card style={{ alignItems: 'center' }}>
+          <View style={s.gpsHead}>
+            <Title>Your footsteps</Title>
+            <Text style={[s.gpsBadge, { color: gpsFresh ? '#16A34A' : colors.muted }]}>
+              ● {gpsFresh ? `GPS ±${Math.round(last.acc ?? 0)} m` : route.length ? 'GPS weak' : 'Finding GPS…'}
+            </Text>
+          </View>
+          <RouteTrail route={trail} size={260} />
+          <Muted>
+            Top speed {stats.maxKmh.toFixed(1)} km/h. Steps are checked against GPS distance and speed when you finish, so rides and
+            phone shaking don't count.
+          </Muted>
+        </Card>
+      )}
 
       <View style={{ flexDirection: 'row', gap: 10 }}>
         <View style={{ flex: 1 }}>
@@ -147,7 +225,7 @@ function Running({ w }: { w: ActiveWorkout }) {
         </View>
       </View>
       <Pressable
-        onPress={() => confirm('Discard workout?', 'This workout will not be saved.', 'Discard', discardWorkout)}
+        onPress={discard}
         style={{ alignItems: 'center', padding: 16 }}
       >
         <Text style={{ color: colors.danger, fontWeight: '600' }}>Discard</Text>
@@ -218,10 +296,13 @@ const s = StyleSheet.create({
   miniLbl: { fontSize: 11, color: colors.muted, marginTop: 2, textAlign: 'center' },
   hRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, borderTopWidth: 1, borderTopColor: colors.border },
   hTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
-  hKcal: { fontSize: 15, fontWeight: '700', color: '#B54708' },
+  hKcal: { fontSize: 15, fontWeight: '700', color: colors.warn },
   runType: { fontSize: 16, fontWeight: '700', color: colors.text, marginTop: 4 },
   timer: { fontSize: 64, fontWeight: '800', color: colors.text, fontVariant: ['tabular-nums'], marginVertical: 6 },
   state: { fontSize: 14, fontWeight: '700', marginBottom: 16 },
   row: { flexDirection: 'row', alignSelf: 'stretch' },
   bigVal: { fontSize: 28, fontWeight: '800' },
+  verdict: { fontSize: 12, fontWeight: '600', marginTop: 2 },
+  gpsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', alignSelf: 'stretch' },
+  gpsBadge: { fontSize: 12, fontWeight: '600' },
 });

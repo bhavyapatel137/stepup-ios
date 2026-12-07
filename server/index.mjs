@@ -1,4 +1,4 @@
-// StepUp server (Render).
+// Streakr server (Render).
 // - Serves the web version of the app (built into ./dist by `expo export --platform web`).
 // - Accounts: an anonymous account code (token) per user, with a display name.
 // - Daily steps: sent by the Android/iPhone app, or by the Apple Shortcut for web users.
@@ -354,6 +354,17 @@ export function firstNumber(v) {
   return m ? Number(m[0]) : NaN;
 }
 
+/**
+ * Step counts are whole numbers, so "1.234" (phones set to European formats) means 1234, not 1.
+ * Also accepts "7,654 steps", "12 345" and "8001.0".
+ */
+export function stepsNumber(v) {
+  if (v === undefined || v === null) return NaN;
+  const t = String(v).trim();
+  if (/^\d{1,3}(\.\d{3})+(\D.*)?$/.test(t)) return Number(t.replace(/\.(?=\d{3})/g, '').match(/\d+/)[0]);
+  return firstNumber(t);
+}
+
 /** Today's date in the given time zone (default India), for senders that don't send a date. */
 export function todayIn(timeZone = process.env.DEFAULT_TZ || 'Asia/Kolkata', now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
@@ -386,7 +397,7 @@ async function requireUser(req, res) {
   }
   const h = hash(token);
   if (!(await store.getUser(h))) {
-    res.status(401).json({ error: 'Unknown account code. Open StepUp and copy your code again.' });
+    res.status(401).json({ error: 'Unknown account code. Open Streakr and copy your code again.' });
     return null;
   }
   return h;
@@ -594,27 +605,57 @@ app.get(
 
 // Simple sync link for the easy iPhone Shortcut (3 actions, no form):
 //   https://<host>/api/quick/<account code>?steps=<Statistics Result>[&calories=..][&date=YYYY-MM-DD]
-// GET or POST. Replies in plain text so the Shortcut can show it. Date defaults to today (India time).
+// GET or POST. Always replies 200 in plain text: on any other status Shortcuts shows its own vague
+// error instead of this message, and the message is what tells people how to fix their Shortcut.
+const FIX_LINK =
+  'Open Streakr from its Home Screen icon → Profile → Open iPhone setup → Copy my sync link, then paste it again into "Get Contents of URL".';
+const FIX_NUMBER =
+  'In "Get Contents of URL", tap at the very end of the link (just after steps=) and choose "Statistics Result" from the bar above the keyboard. It must appear as a blue bubble, not typed words.';
+
 app.all(
-  '/api/quick/:code',
+  ['/api/quick/:code', '/api/quick/:code/:steps'],
   route(async (req, res) => {
-    const say = (status, text) => res.status(status).type('text/plain; charset=utf-8').send(text);
-    const code = String(req.params.code ?? '').trim().toLowerCase();
-    if (!/^[a-f0-9]{32}$/.test(code)) return say(401, '❌ StepUp: this sync link is not valid. Copy it again from the StepUp app.');
+    const say = (text) => res.status(200).type('text/plain; charset=utf-8').send(text);
+    let raw = String(req.params.code ?? '');
+    try {
+      raw = decodeURIComponent(raw);
+    } catch {
+      // keep as is
+    }
+    const code = raw.toLowerCase().match(/[a-f0-9]{32}/)?.[0];
+    if (!code) return say(`❌ Streakr: this sync link is not complete. ${FIX_LINK}`);
     const h = hash(code);
-    if (!(await store.getUser(h))) return say(401, '❌ StepUp: account not found. Copy your sync link again from the StepUp app.');
+    if (!(await store.getUser(h))) return say(`❌ Streakr: this sync link belongs to an old or unknown account. ${FIX_LINK}`);
 
     const src = { ...req.body, ...req.query };
-    const steps = firstNumber(src.steps);
-    if (!Number.isFinite(steps) || steps < 0 || steps > MAX_STEPS_PER_DAY) {
-      return say(400, '❌ StepUp: no step number found. Make sure the link ends with the Statistics Result from your steps.');
+    // The number may have landed somewhere other than steps= (after the code, or glued to "steps").
+    let given = src.steps;
+    if (given === undefined || String(given).trim() === '') {
+      given =
+        req.params.steps ??
+        Object.entries(req.query)
+          .filter(([k]) => !['calories', 'date'].includes(k))
+          .map(([k, v]) => `${k} ${v}`)
+          .find((x) => /\d/.test(x));
+    }
+    const steps = stepsNumber(given);
+    if (!Number.isFinite(steps)) {
+      if (given !== undefined && /[a-z]/i.test(String(given))) {
+        return say(`❌ Streakr: the link has the words "${String(given).slice(0, 30)}" instead of your step number. ${FIX_NUMBER}`);
+      }
+      return say(
+        `❌ Streakr: the link reached Streakr but had no step number. ${FIX_NUMBER} If you have no steps yet today, walk a little and try again.`,
+      );
+    }
+    if (steps < 0 || steps > MAX_STEPS_PER_DAY) {
+      return say(`❌ Streakr: ${Math.round(steps).toLocaleString('en-IN')} steps is more than one day can have. Check step 1 uses "Start Date is Today".`);
     }
     const kcalRaw = firstNumber(src.calories);
     const kcal = Number.isFinite(kcalRaw) && kcalRaw >= 0 && kcalRaw <= MAX_KCAL_PER_DAY ? Math.round(kcalRaw) : null;
     const date = typeof src.date === 'string' && validDate(src.date) ? src.date : todayIn();
 
     await store.putSteps(h, date, Math.round(steps), 0, kcal);
-    return say(200, `✅ StepUp: ${Math.round(steps).toLocaleString('en-IN')} steps saved for ${date}.`);
+    return say(`✅ Streakr: ${Math.round(steps).toLocaleString('en-IN')} steps saved for ${date}. Open Streakr and pull down on Today to see them.`);
   }),
 );
 
@@ -850,7 +891,7 @@ app.use((err, _req, res, _next) => {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   store
     .init()
-    .then(() => app.listen(PORT, () => console.log(`StepUp server on :${PORT} (${store.kind} storage)`)))
+    .then(() => app.listen(PORT, () => console.log(`Streakr server on :${PORT} (${store.kind} storage)`)))
     .catch((e) => {
       console.error('Startup failed', e);
       process.exit(1);

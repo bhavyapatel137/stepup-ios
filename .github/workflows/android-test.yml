@@ -1,10 +1,12 @@
-# Builds and updates the separate "StepUp Test" Android app (installs next to Jainil's StepUp).
+# Builds and updates Bhavya's own Android app, "Streakr Test" (a copy of Jainil's Streakr that installs
+# next to it, with its own server, accounts and updates).
 #
 # Every push to main: sends the new screens to phones as an over-the-air update (EAS Update).
-#   The app shows "A new version of StepUp is ready → Restart", the same as Jainil's app.
+#   The app shows "A new version is ready → Restart", the same as Jainil's app.
+# Every change is typechecked and tested first; if a check fails, nothing is sent to phones.
 # A new install file (APK) is built only the first time, or when you tick "Build a new APK" on
 #   Actions → Android test app → Run workflow (needed after adding phone permissions or native parts).
-#   The app then shows "New StepUp Test available → Download".
+#   The app then shows "New version available → Download".
 #
 # Needs two repo secrets, EXPO_TOKEN (from your free expo.dev account) and ANDROID_KEYSTORE_PASSWORD
 # (any long password you make up; it protects the app's signing key), plus the server URL in
@@ -12,6 +14,7 @@
 name: Android test app
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       apk:
@@ -30,7 +33,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   ship:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
@@ -68,7 +86,7 @@ jobs:
         if: steps.setup.outputs.ready == 'true'
         run: npm ci
 
-      - name: Make app.json the StepUp Test app
+      - name: Make app.json the Streakr Test app
         if: steps.setup.outputs.ready == 'true'
         run: node scripts/android-test-config.mjs apply
 
@@ -82,7 +100,7 @@ jobs:
           if [ ! -f "$KS" ]; then
             mkdir -p signing
             keytool -genkeypair -storetype PKCS12 -keystore "$KS" -alias stepuptest -keyalg RSA -keysize 2048 \
-              -validity 10000 -storepass "$KEY_PW" -keypass "$KEY_PW" -dname "CN=StepUp Test, O=Project Run, C=IN"
+              -validity 10000 -storepass "$KEY_PW" -keypass "$KEY_PW" -dname "CN=Streakr Test, O=Project Run, C=IN"
             echo "new=true" >> "$GITHUB_OUTPUT"
           fi
           keytool -list -keystore "$KS" -storepass "$KEY_PW" > /dev/null # fails if the password secret changed
@@ -115,7 +133,7 @@ jobs:
           eas build --platform android --profile android-test --non-interactive --wait --json > build.json
           URL=$(node -p "JSON.parse(require('fs').readFileSync('build.json','utf8'))[0].artifacts.buildUrl")
           echo "url=$URL" >> "$GITHUB_OUTPUT"
-          echo "### StepUp Test APK: $URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Streakr Test APK: $URL" >> "$GITHUB_STEP_SUMMARY"
           node -e "
             const fs=require('fs');
             const v=require('./variants/android-test.json');
@@ -139,5 +157,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
           git add variants/android-test.json public/app-version-test.json signing/android-test.keystore
-          git commit -m "StepUp Test: save Expo project and APK link [skip ci]" || exit 0
+          git commit -m "Streakr Test: save Expo project and APK link [skip ci]" || exit 0
           git push

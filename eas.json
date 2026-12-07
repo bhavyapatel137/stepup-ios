@@ -26,10 +26,10 @@
       "distribution": "internal",
       "channel": "android-test",
       "credentialsSource": "local",
+      "autoIncrement": true,
       "android": {
         "buildType": "apk"
-      },
-      "autoIncrement": true
+      }
     }
   }
 }
