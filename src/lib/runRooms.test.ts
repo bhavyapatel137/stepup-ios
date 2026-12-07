@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { countdown, formatTime, MAX_UPLOAD_POINTS, maxPoints, nextRun, packRoute, runCount, stepTime, targetProgress } from './runRooms.ts';
+import {
+  countdown,
+  formatTime,
+  MAX_UPLOAD_POINTS,
+  maxPoints,
+  nextRun,
+  packRoute,
+  reminderPlan,
+  runCount,
+  stepTime,
+  targetProgress,
+} from './runRooms.ts';
 
 test('formats start times', () => {
   assert.equal(formatTime(300), '5:00 AM');
@@ -57,4 +68,31 @@ test('distance progress towards the room target', () => {
   assert.equal(targetProgress(2500, 5), 0.5);
   assert.equal(targetProgress(6000, 5), 1);
   assert.equal(targetProgress(-5, 5), 0);
+});
+
+test('run reminders: evening before and 30 minutes before, skipping sick days and finished runs', () => {
+  const room = {
+    id: 'r1',
+    name: 'SG Highway',
+    startMin: 300,
+    distanceKm: 5,
+    runDates: ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-20'],
+    mySickDays: ['2026-12-09'],
+    myToday: null,
+  };
+  const plan = reminderPlan([room], new Date(2026, 11, 7, 4, 40)); // 4:40 a.m. on the 7th
+  // 7th: 4:30 reminder already passed. 8th: 8 PM on the 7th + 4:30 a.m. 9th: sick. 20th: more than a week away.
+  assert.deepEqual(
+    plan.map((p) => p.id),
+    ['room:r1:2026-12-08:eve', 'room:r1:2026-12-08:pre'],
+  );
+  assert.equal(plan[0].at, new Date(2026, 11, 7, 20, 0).getTime());
+  assert.equal(plan[1].at, new Date(2026, 11, 8, 4, 30).getTime());
+  assert.equal(plan[0].title, 'Tomorrow 5:00 AM: 5 km 🏃');
+  assert.match(plan[1].body, /closes at 6:00 AM/);
+
+  // An evening room already run today gets no reminder for today.
+  const evening = { ...room, startMin: 18 * 60, runDates: ['2026-12-07'], mySickDays: [], myToday: { day: '2026-12-07', state: 'done' as const } };
+  assert.deepEqual(reminderPlan([evening], new Date(2026, 11, 7, 9, 0)), []);
+  assert.equal(reminderPlan([{ ...evening, myToday: null }], new Date(2026, 11, 7, 9, 0)).length, 1);
 });

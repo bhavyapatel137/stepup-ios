@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import pg from 'pg';
 import { checkRun, REASONS, unpackPoints } from './runcheck.mjs';
+import { computeStreak } from './streak.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, '..', 'dist');
@@ -78,6 +79,7 @@ function memoryStore() {
   const sick = new Map(); // `${room}|${h}|${day}` -> { room_id, h, day }
   const results = new Map(); // `${room}|${h}|${day}` -> settled result
   const bonuses = new Map(); // `${room}|${h}|${week}` -> week bonus
+  const nudges = new Map(); // `${room}|${from}|${to}|${day}` -> nudge
   const k = (...a) => a.join('|');
   return {
     kind: 'memory',
@@ -209,6 +211,15 @@ function memoryStore() {
     async userBonuses(h) {
       return [...bonuses.values()].filter((b) => b.h === h);
     },
+    async addNudge(id, from, to, day) {
+      const key = k(id, from, to, day);
+      if (nudges.has(key)) return false;
+      nudges.set(key, { room_id: id, from_h: from, to_h: to, day });
+      return true;
+    },
+    async roomNudges(id, day) {
+      return [...nudges.values()].filter((n) => n.room_id === id && n.day === day);
+    },
   };
 }
 
@@ -293,6 +304,14 @@ const SCHEMA = `
           kept INTEGER NOT NULL,
           settled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           PRIMARY KEY (room_id, token_hash, day)
+        );
+        CREATE TABLE IF NOT EXISTS run_nudges (
+          room_id TEXT NOT NULL REFERENCES run_rooms(id) ON DELETE CASCADE,
+          from_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          to_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          day DATE NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (room_id, from_hash, to_hash, day)
         );
         CREATE TABLE IF NOT EXISTS run_room_bonuses (
           room_id TEXT NOT NULL REFERENCES run_rooms(id) ON DELETE CASCADE,
@@ -500,6 +519,18 @@ function pgStore(url) {
     },
     async userBonuses(h) {
       return (await q('SELECT room_id, token_hash AS h, week, points FROM run_room_bonuses WHERE token_hash = $1', [h])).rows;
+    },
+    async addNudge(id, from, to, day) {
+      const r = await q(
+        'INSERT INTO run_nudges (room_id, from_hash, to_hash, day) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+        [id, from, to, day],
+      );
+      return r.rowCount === 1;
+    },
+    async roomNudges(id, day) {
+      return (
+        await q(`SELECT room_id, from_hash AS from_h, to_hash AS to_h, ${DAY('day')} FROM run_nudges WHERE room_id = $1 AND day = $2`, [id, day])
+      ).rows;
     },
   };
 }
@@ -729,6 +760,9 @@ export async function settleRoom(room, now = Date.now()) {
   }
 }
 
+/** A runner's id inside one room: lets the app point at a runner (nudge) without revealing their account. */
+export const memberId = (room, h) => crypto.createHash('sha256').update(`${room.id}:${h}`).digest('hex').slice(0, 12);
+
 /** What each runner is doing on a run day, for the room's today board. No deposits, ever. */
 export function boardState(run, isSick, now) {
   if (run?.verdict === 'ok') return 'done';
@@ -791,16 +825,20 @@ async function fullRoomView(room, h, today, now = Date.now()) {
   const runOf = (mh, d) => runs.find((r) => r.h === mh && r.day === d);
   const sickOf = (mh, d) => sickRows.some((r) => r.h === mh && r.day === d);
   const order = { done: 0, running: 1, retry: 2, 'not-started': 3, sick: 4 };
+  const nudges = boardDay ? await store.roomNudges(room.id, boardDay) : [];
+  const nameOf = new Map(memberList.map((m) => [m.h, m.name || 'Runner']));
   const board = boardDay
     ? memberList
         .map((m) => {
           const run = runOf(m.h, boardDay);
           const state = boardState(run, sickOf(m.h, boardDay), now);
           return {
+            id: memberId(room, m.h),
             name: m.name || 'Runner',
             me: m.h === h,
             state,
             minutes: state === 'done' && run.duration_s ? Math.round(run.duration_s / 60) : null,
+            nudged: nudges.some((n) => n.from_h === h && n.to_h === m.h),
           };
         })
         .sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name))
@@ -827,6 +865,7 @@ async function fullRoomView(room, h, today, now = Date.now()) {
           durationSec: myRun?.duration_s ?? null,
         }
       : null,
+    nudgedBy: nudges.filter((n) => n.to_h === h && nameOf.has(n.from_h)).map((n) => nameOf.get(n.from_h)),
     myResults: mine.map(({ day, status, points, returned, kept }) => ({ day, status, points, returned, kept })),
     myPoints: mine.reduce((n, r) => n + r.points, 0) + myBonuses.reduce((n, b) => n + b.points, 0),
     myBonusWeeks: myBonuses.map((b) => b.week).sort(),
@@ -837,10 +876,19 @@ async function fullRoomView(room, h, today, now = Date.now()) {
   };
 }
 
-/** Today's state in a room for the rooms list (no board). */
+/** Today's state in a room for the rooms list (no board or member list). Run dates stay for reminders. */
 function listState(full) {
-  const { members, runDates, board, myResults, ...r } = full;
+  const { members, board, myResults, ...r } = full;
   return r;
+}
+
+/** The viewer's run streak across all their rooms (server/streak.mjs). */
+async function streakFor(h, rooms) {
+  const starts = new Map(rooms.map((r) => [r.id, r.start_date]));
+  const bonusEnds = (await store.userBonuses(h))
+    .filter((b) => starts.has(b.room_id))
+    .map((b) => addDays(starts.get(b.room_id), b.week * 7 + 6));
+  return computeStreak(await store.userResults(h), bonusEnds);
 }
 
 // ---------- app ----------
@@ -1087,7 +1135,7 @@ app.get(
     const today = viewerToday(req);
     const list = await store.roomsFor(h);
     const views = await Promise.all(list.map((r) => fullRoomView(r, h, today)));
-    res.json({ rooms: views.map(listState) });
+    res.json({ rooms: views.map(listState), streak: await streakFor(h, list) });
   }),
 );
 
@@ -1254,6 +1302,31 @@ app.post(
       stepsChecked: result.stepsChecked,
       canRetry,
     });
+  }),
+);
+
+// Nudge a runner who hasn't started today's run: once per runner per day. They see it when they open the app.
+app.post(
+  '/api/rooms/:id/nudge',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const room = await memberRoom(req, res, h);
+    if (!room) return;
+    const now = Date.now();
+    const day = roomLocalDay(room, now);
+    if (!roomRunDates(room).includes(day) || now > windowCloses(room, day)) {
+      return res.status(400).json({ error: 'Nudges work on a run day, until the run window closes.' });
+    }
+    const target = (await store.roomMembers(room.id)).find((m) => memberId(room, m.h) === String(req.body?.to ?? ''));
+    if (!target) return res.status(404).json({ error: 'That runner is not in this room.' });
+    if (target.h === h) return res.status(400).json({ error: "You can't nudge yourself." });
+    const run = await store.getRun(room.id, target.h, day);
+    const sickToday = (await store.roomSick(room.id)).some((r) => r.h === target.h && r.day === day);
+    if (run?.verdict === 'ok' || sickToday) return res.status(400).json({ error: 'They are done or resting today.' });
+    if (run && !run.verdict) return res.status(400).json({ error: "They're out running right now." });
+    if (!(await store.addNudge(room.id, h, target.h, day))) return res.status(409).json({ error: 'You already nudged them today.' });
+    res.json(await fullRoomView(room, h, viewerToday(req), now));
   }),
 );
 

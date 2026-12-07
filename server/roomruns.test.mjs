@@ -167,10 +167,27 @@ test('room run: window, upload, today board, sick days, settlement, points and t
       ['Meera', 'not-started'],
     ],
   );
-  for (const r of seen.board.runners) assert.deepEqual(Object.keys(r).sort(), ['me', 'minutes', 'name', 'state']);
+  for (const r of seen.board.runners) assert.deepEqual(Object.keys(r).sort(), ['id', 'me', 'minutes', 'name', 'nudged', 'state']);
   assert.equal(seen.board.runners[0].minutes, 30);
   assert.equal(seen.myToday.state, 'running');
   assert.equal(JSON.stringify(seen).includes('"deposit'), false);
+
+  // Nudges: B nudges C (not started) once a day; not A (done), not themselves, not twice.
+  const [ida, idb, idc] = seen.board.runners.map((r) => r.id);
+  assert.match(idc, /^[a-f0-9]{12}$/);
+  const nudge = await call('POST', `/api/rooms/${id}/nudge`, b, { to: idc });
+  assert.equal(nudge.status, 200);
+  assert.equal(nudge.body.board.runners[2].nudged, true);
+  assert.equal((await call('POST', `/api/rooms/${id}/nudge`, b, { to: idc })).status, 409);
+  assert.equal((await call('POST', `/api/rooms/${id}/nudge`, b, { to: ida })).status, 400);
+  assert.equal((await call('POST', `/api/rooms/${id}/nudge`, b, { to: idb })).status, 400);
+  assert.equal((await call('POST', `/api/rooms/${id}/nudge`, c, { to: idb })).status, 400); // B is out running
+  assert.equal((await call('POST', `/api/rooms/${id}/nudge`, b, { to: 'ffffffffffff' })).status, 404);
+  const cView = (await call('GET', `/api/rooms/${id}`, c)).body;
+  assert.deepEqual(cView.nudgedBy, ['Jainil']);
+  const cList = (await call('GET', '/api/rooms', c)).body;
+  assert.deepEqual(cList.rooms[0].nudgedBy, ['Jainil']);
+  assert.equal(cList.rooms[0].runDates.length, 7);
   at('2026-12-09T00:40:00Z');
   const late = await call('POST', `/api/rooms/${id}/runs`, b, {
     day: '2026-12-09',
@@ -236,4 +253,46 @@ test('room run: window, upload, today board, sick days, settlement, points and t
   // Settling again changes nothing.
   assert.equal((await call('GET', '/api/run-points', a)).body.items.length, 8);
   assert.equal((await call('GET', `/api/rooms/${id}`, c)).body.myKept, 250);
+
+  // Streaks come with the rooms list: A ran 7 in a row and earned a shield; C never started one.
+  const sa = (await call('GET', '/api/rooms', a)).body.streak;
+  assert.equal(sa.current, 7);
+  assert.equal(sa.best, 7);
+  assert.equal(sa.shields, 1);
+  assert.deepEqual(sa.badges, [7]);
+  assert.equal(sa.nextBadge, 30);
+  const sc = (await call('GET', '/api/rooms', c)).body.streak;
+  assert.equal(sc.current, 0);
+  assert.equal(sc.comeback, null);
+});
+
+test('streak: sick days keep it, shields save a miss, comeback brings it back', async () => {
+  const { computeStreak } = await import('./streak.mjs');
+  const r = (day, status) => ({ day: `2026-12-${String(day).padStart(2, '0')}`, status });
+  const done = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => r(from + i, 'done'));
+
+  assert.equal(computeStreak([...done(1, 3), r(4, 'sick'), ...done(5, 6)]).current, 5);
+
+  // A miss breaks it: comeback needs the next 3 runs in a row.
+  const broken = computeStreak([...done(1, 5), r(6, 'missed'), ...done(7, 8)]);
+  assert.equal(broken.current, 2);
+  assert.deepEqual(broken.comeback, { restores: 5, runsLeft: 1 });
+  const back = computeStreak([...done(1, 5), r(6, 'missed'), ...done(7, 9)]);
+  assert.equal(back.current, 8);
+  assert.equal(back.comeback, null);
+  assert.equal(back.best, 8);
+  // A second miss during the comeback ends it.
+  const lost = computeStreak([...done(1, 5), r(6, 'missed'), r(7, 'done'), r(8, 'missed'), ...done(9, 11)]);
+  assert.equal(lost.current, 3);
+  assert.equal(lost.comeback, null);
+  assert.equal(lost.best, 5);
+
+  // A full-week bonus that ended before the miss earns a shield that saves it.
+  const saved = computeStreak([...done(1, 7), r(8, 'missed'), r(9, 'done')], ['2026-12-07']);
+  assert.equal(saved.current, 8);
+  assert.equal(saved.shields, 0);
+  assert.equal(saved.shieldsUsed, 1);
+  // A bonus week that ends after the miss doesn't help that miss.
+  assert.equal(computeStreak([...done(1, 7), r(8, 'missed'), r(9, 'done')], ['2026-12-09']).current, 1);
+  assert.equal(computeStreak([]).current, 0);
 });

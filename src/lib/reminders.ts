@@ -7,3 +7,7 @@ export async function scheduleDailyReminder(_hour: number, _stepGoal: number): P
 }
 
 export async function cancelReminders(): Promise<void> {}
+
+export async function syncRunReminders(_plan: import('./runRooms').ReminderItem[], _ask: boolean): Promise<boolean> {
+  return false;
+}
