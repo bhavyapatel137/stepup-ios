@@ -26,6 +26,7 @@ export default function RootLayout() {
         <Stack.Screen name="setup" options={{ title: 'iPhone setup' }} />
         <Stack.Screen name="group/[id]" options={{ title: 'Group' }} />
         <Stack.Screen name="room/[id]" options={{ title: 'Run room' }} />
+        <Stack.Screen name="join/[code]" options={{ title: 'Join a run room' }} />
       </Stack>
       <UpdateBanner />
     </StoreProvider>

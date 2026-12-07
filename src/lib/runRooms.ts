@@ -129,3 +129,58 @@ export function packRoute(points: { t: number; lat: number; lon: number; acc: nu
 export function targetProgress(distanceM: number, km: number): number {
   return Math.max(0, Math.min(1, distanceM / (km * 1000)));
 }
+
+// ---------- Run reminders (local notifications, no server push needed) ----------
+
+export const EVENING_REMINDER_HOUR = 20;
+export const BEFORE_RUN_MIN = 30;
+/** Android keeps a limited number of alarms per app; a week ahead is plenty (the plan is redone on every app open). */
+export const MAX_REMINDERS = 40;
+
+export type ReminderItem = { id: string; at: number; title: string; body: string };
+
+type ReminderRoom = {
+  id: string;
+  name: string;
+  startMin: number;
+  distanceKm: number;
+  runDates: string[];
+  mySickDays: string[];
+  myToday: { day: string; state: BoardState } | null;
+};
+
+/** Reminders for upcoming room runs: 8 PM the evening before, and 30 minutes before the window opens. */
+export function reminderPlan(rooms: ReminderRoom[], now: Date, days = 7): ReminderItem[] {
+  const out: ReminderItem[] = [];
+  const until = now.getTime() + days * 86400000;
+  for (const r of rooms) {
+    for (const day of r.runDates) {
+      const start = runStart(day, r.startMin);
+      if (start.getTime() <= now.getTime() || start.getTime() > until) continue;
+      if (r.mySickDays.includes(day)) continue;
+      if (r.myToday?.day === day && (r.myToday.state === 'done' || r.myToday.state === 'sick')) continue;
+      const time = formatTime(r.startMin);
+      const eve = parseDay(day);
+      eve.setDate(eve.getDate() - 1);
+      eve.setHours(EVENING_REMINDER_HOUR, 0, 0, 0);
+      if (eve.getTime() > now.getTime() && eve.getTime() < start.getTime()) {
+        out.push({
+          id: `room:${r.id}:${day}:eve`,
+          at: eve.getTime(),
+          title: `Tomorrow ${time}: ${r.distanceKm} km 🏃`,
+          body: `${r.name}. Lay out your shoes tonight. Start opens at ${time} for ${START_WINDOW_MIN} minutes.`,
+        });
+      }
+      const pre = start.getTime() - BEFORE_RUN_MIN * 60000;
+      if (pre > now.getTime()) {
+        out.push({
+          id: `room:${r.id}:${day}:pre`,
+          at: pre,
+          title: `${r.name} starts in ${BEFORE_RUN_MIN} min`,
+          body: `${r.distanceKm} km. Start opens at ${time} and closes at ${formatTime(r.startMin + START_WINDOW_MIN)}.`,
+        });
+      }
+    }
+  }
+  return out.sort((a, b) => a.at - b.at).slice(0, MAX_REMINDERS);
+}

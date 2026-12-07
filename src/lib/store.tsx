@@ -112,8 +112,8 @@ type Ctx = {
   sendRoomRun(u: RunUpload): Promise<SendOutcome>;
   /** Retry room runs that couldn't be sent earlier. */
   retryRoomRuns(): Promise<void>;
-  /** Add points earned in run rooms (settled on the server) to the points balance, each once. */
-  syncRoomPoints(): Promise<void>;
+  /** Add points earned in run rooms (settled on the server) to the points balance, each once. Returns what was new. */
+  syncRoomPoints(): Promise<{ id: string; points: number; reason: string }[]>;
   discardWorkout(): void;
   deleteWorkout(id: string): void;
 };
@@ -180,14 +180,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const syncRoomPoints = useCallback(async () => {
     const items = await getRunPoints().catch(() => null);
-    if (!items?.length) return;
+    if (!items?.length) return [];
+    const have = new Set(stateRef.current.ledger.map((e) => e.id));
+    const fresh = items.filter((i) => !have.has(i.id));
+    if (!fresh.length) return [];
     setState((s) => {
-      const have = new Set(s.ledger.map((e) => e.id));
-      const add = items.filter((i) => !have.has(i.id));
+      const had = new Set(s.ledger.map((e) => e.id));
+      const add = items.filter((i) => !had.has(i.id));
       if (!add.length) return s;
       const at = new Date().toISOString();
       return { ...s, ledger: [...s.ledger, ...add.map((i) => ({ id: i.id, at, delta: i.points, reason: i.reason }))] };
     });
+    return fresh;
   }, []);
 
   const settlePastDays = useCallback(async () => {

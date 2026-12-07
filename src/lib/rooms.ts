@@ -42,12 +42,25 @@ export type RoomSummary = {
   mySickDays: string[];
   /** Sick days left this month, across all rooms. */
   sickLeft: number;
+  runDates: string[];
+  /** Names of runners who nudged you for today's run. */
+  nudgedBy: string[];
+};
+
+export type BoardRunner = {
+  /** The runner's id inside this room (for nudges). Not their account. */
+  id: string;
+  name: string;
+  me: boolean;
+  state: BoardState;
+  minutes: number | null;
+  /** You already nudged them today. */
+  nudged: boolean;
 };
 
 export type RoomDetail = RoomSummary & {
-  runDates: string[];
   members: { name: string; me: boolean; host: boolean }[];
-  board: { day: string; runners: { name: string; me: boolean; state: BoardState; minutes: number | null }[] } | null;
+  board: { day: string; runners: BoardRunner[] } | null;
   myResults: { day: string; status: ResultStatus; points: number; returned: number; kept: number }[];
 };
 
@@ -81,7 +94,20 @@ export type RunUpload = {
   steps: number | null;
 };
 
-export const listRooms = () => api<{ rooms: RoomSummary[] }>('/api/rooms').then((r) => r.rooms);
+/** Run streak across all rooms (worked out on the server from settled runs). */
+export type Streak = {
+  current: number;
+  best: number;
+  /** Rest shields: each saves one missed run's streak (never the deposit). One per full week. */
+  shields: number;
+  shieldsUsed: number;
+  /** After a break: finish `runsLeft` more runs in a row and the old streak (`restores`) comes back. */
+  comeback: { restores: number; runsLeft: number } | null;
+  badges: number[];
+  nextBadge: number | null;
+};
+
+export const listRooms = () => api<{ rooms: RoomSummary[]; streak?: Streak }>('/api/rooms');
 export const getRoom = (id: string) => api<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}`);
 export const createRoom = (input: NewRoom) =>
   api<RoomDetail>('/api/rooms', { method: 'POST', body: { ...input, tzOffsetMin: -new Date().getTimezoneOffset() } });
@@ -98,6 +124,9 @@ export const startRoomRun = (id: string) =>
   });
 export const uploadRoomRun = (u: RunUpload) =>
   api<RunResult>(`/api/rooms/${encodeURIComponent(u.roomId)}/runs`, { method: 'POST', body: { day: u.day, points: u.points, steps: u.steps } });
+/** Nudge a runner who hasn't started today's run (once per runner per day). */
+export const nudgeRunner = (id: string, to: string) =>
+  api<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}/nudge`, { method: 'POST', body: { to } });
 export const setSickDay = (id: string, day: string, off = false) =>
   api<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}/sick`, { method: 'POST', body: { day, off } });
 /** Points earned in rooms, each with a stable id so it is added to the points balance once. */

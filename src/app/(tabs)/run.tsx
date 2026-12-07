@@ -1,10 +1,11 @@
 // Run tab: your run rooms, create a room (time, distance, days, deposit), join one with a code.
-import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { Button, Card, Chip, colors, confirm, Muted, TestModeBanner, Title } from '@/components/ui';
 import { ApiError, getMe, setMyName } from '@/lib/account';
-import { createRoom, joinRoom, listRooms, type RoomSummary } from '@/lib/rooms';
+import { remindersSupported, syncRunReminders } from '@/lib/reminders';
+import { createRoom, joinRoom, listRooms, type RoomSummary, type Streak } from '@/lib/rooms';
 import { useStore } from '@/lib/store';
 import { addDays, dateKey } from '@/lib/rules';
 import {
@@ -15,6 +16,7 @@ import {
   formatTime,
   maxPoints,
   QUICK_TIMES,
+  reminderPlan,
   RUN_DEPOSITS,
   RUN_DISTANCES_KM,
   RUN_SCHEDULES,
@@ -47,7 +49,19 @@ export default function RunRooms() {
   // join form
   const [code, setCode] = useState('');
   const [joinDeposit, setJoinDeposit] = useState<number>(0);
-  const { retryRoomRuns, syncRoomPoints } = useStore();
+  const [streak, setStreak] = useState<Streak | null>(null);
+  const [newPoints, setNewPoints] = useState<{ id: string; points: number; reason: string }[]>([]);
+  const { state, setProfile, retryRoomRuns, syncRoomPoints } = useStore();
+  const remindersOn = state.profile.runReminders;
+  // Invite link (…/join/ABC123) opens this tab with the code filled in.
+  const params = useLocalSearchParams<{ code?: string }>();
+  useEffect(() => {
+    const c = String(params.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (c.length === 6) {
+      setCode(c);
+      setMode('join');
+    }
+  }, [params.code]);
 
   const today = dateKey(new Date());
   const startDate = addDays(today, startOffset);
@@ -61,9 +75,10 @@ export default function RunRooms() {
       await retryRoomRuns();
       const [me, list] = await Promise.all([getMe(), listRooms()]);
       setName(me.name);
-      setRooms(list);
+      setRooms(list.rooms);
+      setStreak(list.streak ?? null);
       setError(null);
-      syncRoomPoints();
+      syncRoomPoints().then((fresh) => fresh.length && setNewPoints((p) => [...p, ...fresh]));
     } catch (e) {
       // An older server without run rooms answers 404.
       setError(
@@ -82,6 +97,23 @@ export default function RunRooms() {
       load();
     }, [load]),
   );
+
+  // Run reminders: the evening before and 30 minutes before each run, redone whenever the rooms change.
+  useEffect(() => {
+    if (!rooms || !remindersSupported) return;
+    syncRunReminders(remindersOn ? reminderPlan(rooms, new Date()) : [], false).catch(() => {});
+  }, [rooms, remindersOn]);
+
+  const toggleReminders = async (on: boolean) => {
+    if (on && rooms) {
+      const ok = await syncRunReminders(reminderPlan(rooms, new Date()), true).catch(() => false);
+      if (!ok) {
+        setError('Notifications are off for Streakr. Allow them in your phone settings to get run reminders.');
+        return;
+      }
+    }
+    setProfile({ ...state.profile, runReminders: on });
+  };
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -130,6 +162,18 @@ export default function RunRooms() {
   return (
     <ScrollView style={{ backgroundColor: colors.bg }} contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
       <TestModeBanner />
+      {newPoints.length > 0 && (
+        <Card style={{ backgroundColor: '#ECFDF3' }}>
+          <Title>+{newPoints.reduce((n, p) => n + p.points, 0)} points 🎉</Title>
+          {newPoints.map((p) => (
+            <Muted key={p.id}>
+              +{p.points} · {p.reason}
+            </Muted>
+          ))}
+          <Button kind="secondary" label="Nice" onPress={() => setNewPoints([])} />
+        </Card>
+      )}
+      {streak && (rooms?.length ?? 0) > 0 && <StreakCard streak={streak} />}
       <Card>
         <Title>🏃 Run rooms</Title>
         <Muted>
@@ -173,6 +217,9 @@ export default function RunRooms() {
                   Today: {BOARD_TEXT[r.myToday.state].icon} {r.window?.open && r.myToday.state === 'not-started' ? 'run window open now' : BOARD_TEXT[r.myToday.state].label}
                 </Text>
               ) : null}
+              {r.nudgedBy.length > 0 && r.myToday?.state !== 'done' ? (
+                <Text style={s.today}>👋 {r.nudgedBy.join(', ')} nudged you</Text>
+              ) : null}
               {r.myPoints > 0 && <Muted>{r.myPoints} points earned here</Muted>}
             </View>
             <Text style={s.chev}>›</Text>
@@ -193,6 +240,15 @@ export default function RunRooms() {
           </View>
         )}
         {error && <Text style={s.error}>{error}</Text>}
+        {remindersSupported && (rooms?.length ?? 0) > 0 && (
+          <View style={s.remRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.remTitle}>🔔 Run reminders</Text>
+              <Muted>8 PM the evening before, and 30 minutes before each run.</Muted>
+            </View>
+            <Switch value={remindersOn} onValueChange={toggleReminders} />
+          </View>
+        )}
       </Card>
 
       {mode === 'create' && (
@@ -301,7 +357,47 @@ export default function RunRooms() {
   );
 }
 
+function StreakCard({ streak }: { streak: Streak }) {
+  return (
+    <Card>
+      <View style={s.streakRow}>
+        <View style={{ alignItems: 'center', minWidth: 74 }}>
+          <Text style={s.streakNum}>{streak.current}</Text>
+          <Text style={s.streakLbl}>run streak 🔥</Text>
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={s.remTitle}>
+            Best {streak.best} · 🛡 {streak.shields} {streak.shields === 1 ? 'shield' : 'shields'}
+          </Text>
+          <Muted>
+            {streak.comeback
+              ? `Comeback: finish ${streak.comeback.runsLeft} more ${streak.comeback.runsLeft === 1 ? 'run' : 'runs'} in a row and your ${streak.comeback.restores}-run streak comes back.`
+              : streak.nextBadge
+                ? `${streak.nextBadge - streak.best} more to the ${streak.nextBadge}-run badge. Sick days don't break it; a full week earns a shield that saves one miss.`
+                : 'All badges earned. Legend.'}
+          </Muted>
+          <View style={s.badges}>
+            {[7, 30, 100].map((b) => (
+              <Text key={b} style={[s.badge, streak.badges.includes(b) && s.badgeOn]}>
+                {streak.badges.includes(b) ? '🏅' : '○'} {b}
+              </Text>
+            ))}
+          </View>
+        </View>
+      </View>
+    </Card>
+  );
+}
+
 const s = StyleSheet.create({
+  streakRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  streakNum: { fontSize: 40, fontWeight: '800', color: colors.brand },
+  streakLbl: { fontSize: 12, fontWeight: '700', color: colors.muted },
+  badges: { flexDirection: 'row', gap: 8, marginTop: 6 },
+  badge: { fontSize: 13, fontWeight: '700', color: colors.muted, backgroundColor: '#F2F4F7', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 },
+  badgeOn: { color: colors.brand, backgroundColor: colors.brandSoft },
+  remRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.border },
+  remTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
   label: { fontSize: 14, fontWeight: '700', color: colors.text, marginTop: 14, marginBottom: 6 },
   input: { borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 10, fontSize: 16, color: colors.text },
   codeInput: { fontSize: 22, letterSpacing: 4, fontWeight: '700', textAlign: 'center' },

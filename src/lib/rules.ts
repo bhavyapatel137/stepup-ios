@@ -80,8 +80,10 @@ export type Profile = {
   kcalGoal: number;
   /** Hour of the daily walk reminder (0–23), or null when off. */
   reminderHour: number | null;
+  /** Run room reminders: the evening before and 30 minutes before each run. */
+  runReminders: boolean;
 };
-export const DEFAULT_PROFILE: Profile = { heightCm: 170, weightKg: 70, stepGoal: 8000, kcalGoal: 400, reminderHour: null };
+export const DEFAULT_PROFILE: Profile = { heightCm: 170, weightKg: 70, stepGoal: 8000, kcalGoal: 400, reminderHour: null, runReminders: true };
 
 export function estimateDistanceKm(steps: number, p: Profile): number {
   const strideM = (p.heightCm * 0.415) / 100;

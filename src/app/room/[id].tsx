@@ -3,11 +3,11 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Platform, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Linking, Platform, Pressable, RefreshControl, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Button, Card, Chip, colors, confirm, Muted, notify, TestModeBanner, Title } from '@/components/ui';
 import { API_BASE } from '@/lib/account';
 import { formatPace } from '@/lib/gps';
-import { getRoom, leaveRoom, setRoomDeposit, setSickDay, startRoomRun, type RoomDetail } from '@/lib/rooms';
+import { getRoom, leaveRoom, nudgeRunner, setRoomDeposit, setSickDay, startRoomRun, type BoardRunner, type RoomDetail } from '@/lib/rooms';
 import { startRoute, stopRoute } from '@/lib/movement';
 import { dateKey, formatDuration, parseKey } from '@/lib/rules';
 import { useStore } from '@/lib/store';
@@ -30,7 +30,8 @@ const shortDay = (d: string) => parseKey(d).toLocaleDateString('en-IN', { weekda
 function inviteText(r: RoomDetail, link: string): string {
   return (
     `Run with me on Streakr 🏃 "${r.name}": ${r.distanceKm} km at ${formatTime(r.startMin)}, ${scheduleLabel(r.schedule)}.\n` +
-    `Room code: ${r.code}\nJoin free, or add a deposit to keep yourself honest.\nApp: ${link}`
+    `Join free, or add a deposit to keep yourself honest.\n` +
+    `Tap to join: ${link}/join/${r.code}\n(Room code ${r.code})`
   );
 }
 
@@ -83,6 +84,26 @@ export default function RoomScreen() {
     } catch {
       await Clipboard.setStringAsync(message);
       setCopied(true);
+    }
+  };
+
+  // Straight into WhatsApp with the invite written; falls back to the share sheet.
+  const whatsapp = async () => {
+    if (!r) return;
+    const url = `https://wa.me/?text=${encodeURIComponent(inviteText(r, appLink()))}`;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      share();
+    }
+  };
+
+  const nudge = async (m: BoardRunner) => {
+    if (!r) return;
+    try {
+      setR(await nudgeRunner(r.id, m.id));
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -211,6 +232,12 @@ export default function RoomScreen() {
           <Button kind="secondary" label={refreshing ? 'Trying…' : 'Retry now'} disabled={refreshing} onPress={load} />
         </Card>
       )}
+      {r && r.nudgedBy.length > 0 && mine?.state !== 'done' && mine?.state !== 'sick' && (
+        <Card style={{ backgroundColor: colors.brandSoft }}>
+          <Title>👋 {r.nudgedBy.join(', ')} nudged you</Title>
+          <Muted>{open ? `The run window is open until ${formatTime(r.startMin + START_WINDOW_MIN)}. Go go go!` : "Today's run is waiting for you."}</Muted>
+        </Card>
+      )}
       {r && (
         <>
           <Card>
@@ -272,8 +299,20 @@ export default function RoomScreen() {
                   <Text style={[s.boardState, m.state === 'done' && { color: GREEN }]}>
                     {m.state === 'done' && m.minutes ? `${m.minutes} min` : BOARD_TEXT[m.state].label}
                   </Text>
+                  {!m.me && (m.state === 'not-started' || m.state === 'retry') && closes && now < closes && (
+                    <Pressable
+                      onPress={() => nudge(m)}
+                      disabled={m.nudged}
+                      style={[s.nudge, m.nudged && { opacity: 0.5 }]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Nudge ${m.name}`}
+                    >
+                      <Text style={s.nudgeText}>{m.nudged ? 'Nudged ✓' : '👋 Nudge'}</Text>
+                    </Pressable>
+                  )}
                 </View>
               ))}
+              <Muted>A nudge shows up for them the next time they open Streakr. One per runner per day.</Muted>
             </Card>
           )}
 
@@ -359,8 +398,9 @@ export default function RoomScreen() {
             <Text style={s.code} onPress={copyCode}>
               {r.code}
             </Text>
-            <Muted>{copied ? 'Copied ✓' : 'Tap the code to copy. Friends open Streakr → Run → Join with code.'}</Muted>
-            <Button label="Share on WhatsApp / anywhere" onPress={share} />
+            <Muted>{copied ? 'Copied ✓' : 'Tap the code to copy. The invite link opens the room straight in Streakr (or in the browser).'}</Muted>
+            <Button label="Invite on WhatsApp" onPress={whatsapp} />
+            <Button kind="secondary" label="Share another way" onPress={share} />
           </Card>
 
           <Card>
@@ -412,6 +452,8 @@ const s = StyleSheet.create({
   mMe: { backgroundColor: colors.brandSoft },
   boardIcon: { width: 28, fontSize: 18, textAlign: 'center' },
   boardState: { fontSize: 13, fontWeight: '600', color: colors.muted },
+  nudge: { marginLeft: 8, backgroundColor: colors.brandSoft, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  nudgeText: { fontSize: 12, fontWeight: '700', color: colors.brand },
   avatar: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center' },
   avatarText: { color: '#fff', fontWeight: '800' },
   mName: { flex: 1, fontSize: 15, fontWeight: '600', color: colors.text },
