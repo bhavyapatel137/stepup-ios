@@ -21,6 +21,15 @@
     },
     "production": {
       "channel": "production"
+    },
+    "android-test": {
+      "distribution": "internal",
+      "channel": "android-test",
+      "credentialsSource": "local",
+      "android": {
+        "buildType": "apk"
+      },
+      "autoIncrement": true
     }
   }
 }

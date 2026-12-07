@@ -1,0 +1,9 @@
+{
+  "_about": "Settings for the separate 'StepUp Test' Android app (Bhavya's own build, installs next to Jainil's StepUp). Applied only by .github/workflows/android-test.yml via scripts/android-test-config.mjs; app.json itself is unchanged. projectId is filled in automatically on the first workflow run. apiUrl is Bhavya's own Render server.",
+  "name": "StepUp Test",
+  "slug": "stepup-test",
+  "version": "1.0.0",
+  "androidPackage": "com.bhavyapatel137.stepuptest",
+  "projectId": "",
+  "apiUrl": ""
+}

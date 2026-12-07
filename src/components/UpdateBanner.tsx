@@ -50,7 +50,9 @@ export function UpdateBanner() {
       }
       try {
         if (Platform.OS === 'android' && API_BASE) {
-          const remote = (await (await fetch(`${API_BASE}/app-version.json`, { cache: 'no-store' })).json()) as Remote;
+          // The separate StepUp Test app reads its own file, so it never offers Jainil's APK.
+          const file = (Constants.expoConfig?.extra as { appVersionFile?: string } | undefined)?.appVersionFile ?? 'app-version.json';
+          const remote = (await (await fetch(`${API_BASE}/${file}`, { cache: 'no-store' })).json()) as Remote;
           const installed = Updates.runtimeVersion ?? Constants.expoConfig?.version ?? '0.0.0';
           const latest = remote.android;
           if (latest?.apkUrl && isOlder(installed, latest.version)) {

@@ -3,6 +3,9 @@
 // - Accounts: an anonymous account code (token) per user, with a display name.
 // - Daily steps: sent by the Android/iPhone app, or by the Apple Shortcut for web users.
 // - Group challenges: create/join with an invite code, live leaderboard. No money involved.
+// - Run rooms: a group run at a set time (e.g. 5:00 a.m.) and distance (2–10 km), joined with a code.
+//   Each member picks their own deposit per run (test mode, no real money). A deposit is only ever
+//   returned to its owner or kept by the company; other members never see or receive it.
 // Storage: Postgres when DATABASE_URL is set (Render), otherwise in memory (local testing only).
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -18,6 +21,14 @@ const MAX_DAYS_BACK = 30;
 const MAX_KCAL_PER_DAY = 10000;
 const MAX_GROUPS_PER_USER = 20;
 const MAX_MEMBERS_PER_GROUP = 200;
+const MAX_ROOMS_PER_USER = 20;
+const MAX_MEMBERS_PER_ROOM = 50;
+export const ROOM_DISTANCES_KM = [2, 3, 4, 5, 10];
+export const ROOM_DEPOSITS = [0, 50, 100, 200, 500, 1000];
+export const ROOM_SCHEDULES = ['weekdays', 'daily', 'weekends'];
+export const ROOM_WEEKS = [1, 2, 4];
+const ROOM_EARLIEST_MIN = 4 * 60; // 4:00 a.m.
+const ROOM_LATEST_MIN = 21 * 60; // 9:00 p.m.
 
 const hash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
@@ -45,6 +56,8 @@ function memoryStore() {
   const steps = new Map(); // `${h}|${day}` -> row
   const groups = new Map(); // id -> group
   const members = new Map(); // id -> Map(h -> joined_at)
+  const rooms = new Map(); // id -> run room
+  const roomMembers = new Map(); // id -> Map(h -> { deposit, joined_at })
   return {
     kind: 'memory',
     async init() {},
@@ -96,6 +109,39 @@ function memoryStore() {
     async groupsFor(h) {
       return [...groups.values()].filter((g) => members.get(g.id)?.has(h));
     },
+    async createRoom(r) {
+      rooms.set(r.id, { ...r, created_at: new Date().toISOString() });
+      roomMembers.set(r.id, new Map());
+    },
+    async getRoom(id) {
+      return rooms.get(id) ?? null;
+    },
+    async findRoomByCode(code) {
+      for (const r of rooms.values()) if (r.code === code) return r;
+      return null;
+    },
+    async addRoomMember(id, h, deposit) {
+      const m = roomMembers.get(id);
+      if (!m.has(h)) m.set(h, { deposit, joined_at: new Date().toISOString() });
+    },
+    async setRoomDeposit(id, h, deposit) {
+      const row = roomMembers.get(id)?.get(h);
+      if (row) row.deposit = deposit;
+    },
+    async removeRoomMember(id, h) {
+      roomMembers.get(id)?.delete(h);
+    },
+    async roomMembers(id) {
+      return [...(roomMembers.get(id) ?? new Map()).entries()].map(([h, v]) => ({
+        h,
+        name: users.get(h)?.name ?? '',
+        deposit: v.deposit,
+        joined_at: v.joined_at,
+      }));
+    },
+    async roomsFor(h) {
+      return [...rooms.values()].filter((r) => roomMembers.get(r.id)?.has(h)).reverse();
+    },
   };
 }
 
@@ -129,6 +175,25 @@ const SCHEMA = `
           token_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
           joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           PRIMARY KEY (group_id, token_hash)
+        );
+        CREATE TABLE IF NOT EXISTS run_rooms (
+          id TEXT PRIMARY KEY,
+          code TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          start_min INTEGER NOT NULL,
+          distance_km INTEGER NOT NULL,
+          schedule TEXT NOT NULL,
+          weeks INTEGER NOT NULL,
+          start_date DATE NOT NULL,
+          created_by TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE TABLE IF NOT EXISTS run_room_members (
+          room_id TEXT NOT NULL REFERENCES run_rooms(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          deposit_test INTEGER NOT NULL DEFAULT 0,
+          joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (room_id, token_hash)
         );`;
 
 function pgStore(url) {
@@ -138,6 +203,7 @@ function pgStore(url) {
   });
   const q = (text, params) => pool.query(text, params);
   const GROUP_COLS = `id, code, name, goal_steps, days, to_char(start_date, 'YYYY-MM-DD') AS start_date, created_by`;
+  const ROOM_COLS = `id, code, name, start_min, distance_km, schedule, weeks, to_char(start_date, 'YYYY-MM-DD') AS start_date, created_by`;
   return {
     kind: 'postgres',
     async init() {
@@ -214,6 +280,50 @@ function pgStore(url) {
         `SELECT g.id, g.code, g.name, g.goal_steps, g.days, to_char(g.start_date, 'YYYY-MM-DD') AS start_date, g.created_by
          FROM groups g JOIN group_members m ON m.group_id = g.id
          WHERE m.token_hash = $1 ORDER BY g.created_at DESC`,
+        [h],
+      );
+      return r.rows;
+    },
+    async createRoom(r) {
+      await q(
+        `INSERT INTO run_rooms (id, code, name, start_min, distance_km, schedule, weeks, start_date, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [r.id, r.code, r.name, r.start_min, r.distance_km, r.schedule, r.weeks, r.start_date, r.created_by],
+      );
+    },
+    async getRoom(id) {
+      return (await q(`SELECT ${ROOM_COLS} FROM run_rooms WHERE id = $1`, [id])).rows[0] ?? null;
+    },
+    async findRoomByCode(code) {
+      return (await q(`SELECT ${ROOM_COLS} FROM run_rooms WHERE code = $1`, [code])).rows[0] ?? null;
+    },
+    async addRoomMember(id, h, deposit) {
+      await q(
+        'INSERT INTO run_room_members (room_id, token_hash, deposit_test) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+        [id, h, deposit],
+      );
+    },
+    async setRoomDeposit(id, h, deposit) {
+      await q('UPDATE run_room_members SET deposit_test = $3 WHERE room_id = $1 AND token_hash = $2', [id, h, deposit]);
+    },
+    async removeRoomMember(id, h) {
+      await q('DELETE FROM run_room_members WHERE room_id = $1 AND token_hash = $2', [id, h]);
+    },
+    async roomMembers(id) {
+      const r = await q(
+        `SELECT m.token_hash AS h, COALESCE(u.name, '') AS name, m.deposit_test AS deposit, m.joined_at
+         FROM run_room_members m JOIN users u ON u.token_hash = m.token_hash
+         WHERE m.room_id = $1 ORDER BY m.joined_at`,
+        [id],
+      );
+      return r.rows;
+    },
+    async roomsFor(h) {
+      const r = await q(
+        `SELECT r.id, r.code, r.name, r.start_min, r.distance_km, r.schedule, r.weeks,
+           to_char(r.start_date, 'YYYY-MM-DD') AS start_date, r.created_by
+         FROM run_rooms r JOIN run_room_members m ON m.room_id = r.id
+         WHERE m.token_hash = $1 ORDER BY r.created_at DESC`,
         [h],
       );
       return r.rows;
@@ -337,6 +447,61 @@ async function groupView(group, h, today) {
     end,
   );
   return buildLeaderboard(group, memberList, rows, today, h);
+}
+
+// ---------- run rooms ----------
+const weekday = (day) => new Date(parseDay(day)).getUTCDay(); // 0 = Sunday
+export function onSchedule(schedule, day) {
+  const wd = weekday(day);
+  if (schedule === 'daily') return true;
+  if (schedule === 'weekends') return wd === 0 || wd === 6;
+  return wd >= 1 && wd <= 5; // weekdays
+}
+
+/** All run dates of a room (YYYY-MM-DD), in order. */
+export function roomRunDates(room) {
+  const out = [];
+  for (let i = 0; i < room.weeks * 7; i++) {
+    const d = addDays(room.start_date, i);
+    if (onSchedule(room.schedule, d)) out.push(d);
+  }
+  return out;
+}
+
+/** Room as the viewer sees it. Only the viewer's own deposit is ever included. */
+export function roomView(room, memberList, today, viewerHash) {
+  const dates = roomRunDates(room);
+  const last = dates[dates.length - 1] ?? room.start_date;
+  const status = today < room.start_date ? 'upcoming' : today > last ? 'finished' : 'active';
+  const me = memberList.find((m) => m.h === viewerHash);
+  return {
+    id: room.id,
+    code: room.code,
+    name: room.name,
+    startMin: room.start_min,
+    distanceKm: room.distance_km,
+    schedule: room.schedule,
+    weeks: room.weeks,
+    startDate: room.start_date,
+    endDate: last,
+    runDates: dates,
+    status,
+    runsDone: dates.filter((d) => d < today).length,
+    isOwner: room.created_by === viewerHash,
+    memberCount: memberList.length,
+    myDeposit: me ? me.deposit : null,
+    members: memberList.map((m) => ({ name: m.name || 'Runner', me: m.h === viewerHash, host: m.h === room.created_by })),
+  };
+}
+
+const toDeposit = (v) => {
+  const n = Math.round(Number(v ?? 0));
+  return ROOM_DEPOSITS.includes(n) ? n : NaN;
+};
+const depositError = `Deposit must be one of: ${ROOM_DEPOSITS.map((d) => (d ? `₹${d}` : 'Free')).join(', ')}.`;
+
+async function loadRoomView(room, h, today) {
+  return roomView(room, await store.roomMembers(room.id), today, h);
 }
 
 // ---------- app ----------
@@ -536,6 +701,137 @@ app.post(
     const h = await requireUser(req, res);
     if (!h) return;
     await store.removeMember(String(req.params.id), h);
+    res.json({ ok: true });
+  }),
+);
+
+// ----- run rooms -----
+app.get(
+  '/api/rooms',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const today = viewerToday(req);
+    const list = await store.roomsFor(h);
+    const views = await Promise.all(list.map((r) => loadRoomView(r, h, today)));
+    res.json({ rooms: views.map(({ members, runDates, ...r }) => r) });
+  }),
+);
+
+app.post(
+  '/api/rooms',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const today = viewerToday(req);
+    const b = req.body ?? {};
+    const name = cleanName(b.name);
+    const startMin = Math.round(Number(b.startMin));
+    const distanceKm = Math.round(Number(b.distanceKm));
+    const weeks = Math.round(Number(b.weeks));
+    const schedule = String(b.schedule ?? '');
+    const start = String(b.startDate ?? today);
+    const deposit = toDeposit(b.deposit);
+    if (name.length < 2) return res.status(400).json({ error: 'Room name must be at least 2 characters.' });
+    if (!(startMin >= ROOM_EARLIEST_MIN && startMin <= ROOM_LATEST_MIN && startMin % 15 === 0)) {
+      return res.status(400).json({ error: 'Start time must be between 4:00 a.m. and 9:00 p.m., in 15-minute steps.' });
+    }
+    if (!ROOM_DISTANCES_KM.includes(distanceKm)) {
+      return res.status(400).json({ error: `Distance must be ${ROOM_DISTANCES_KM.join(', ')} km.` });
+    }
+    if (!ROOM_SCHEDULES.includes(schedule)) return res.status(400).json({ error: 'Pick weekdays, every day or weekends.' });
+    if (!ROOM_WEEKS.includes(weeks)) return res.status(400).json({ error: `Length must be ${ROOM_WEEKS.join(', ')} weeks.` });
+    if (!validDate(start, new Date(), { back: 1, ahead: 14 })) {
+      return res.status(400).json({ error: 'Start date must be today or within the next 14 days.' });
+    }
+    if (Number.isNaN(deposit)) return res.status(400).json({ error: depositError });
+    if ((await store.roomsFor(h)).length >= MAX_ROOMS_PER_USER) {
+      return res.status(400).json({ error: `You can be in at most ${MAX_ROOMS_PER_USER} run rooms.` });
+    }
+    const room = {
+      id: crypto.randomBytes(8).toString('hex'),
+      code: '',
+      name,
+      start_min: startMin,
+      distance_km: distanceKm,
+      schedule,
+      weeks,
+      start_date: start,
+      created_by: h,
+    };
+    if (roomRunDates(room).length === 0) return res.status(400).json({ error: 'That schedule has no run days.' });
+    let code = newInviteCode();
+    while ((await store.findRoomByCode(code)) || (await store.findGroupByCode(code))) code = newInviteCode();
+    room.code = code;
+    await store.createRoom(room);
+    await store.addRoomMember(room.id, h, deposit);
+    res.status(201).json(await loadRoomView(room, h, today));
+  }),
+);
+
+app.post(
+  '/api/rooms/join',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const today = viewerToday(req);
+    const code = String(req.body?.code ?? '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    const deposit = toDeposit(req.body?.deposit);
+    if (Number.isNaN(deposit)) return res.status(400).json({ error: depositError });
+    const room = code.length === 6 ? await store.findRoomByCode(code) : null;
+    if (!room) return res.status(404).json({ error: 'No run room with that code.' });
+    const memberList = await store.roomMembers(room.id);
+    if (!memberList.some((m) => m.h === h)) {
+      const view = roomView(room, memberList, today, h);
+      if (view.status === 'finished') return res.status(400).json({ error: 'This run room has already finished.' });
+      if (memberList.length >= MAX_MEMBERS_PER_ROOM) return res.status(400).json({ error: 'This run room is full.' });
+      if ((await store.roomsFor(h)).length >= MAX_ROOMS_PER_USER) {
+        return res.status(400).json({ error: `You can be in at most ${MAX_ROOMS_PER_USER} run rooms.` });
+      }
+      await store.addRoomMember(room.id, h, deposit);
+    }
+    res.json(await loadRoomView(room, h, today));
+  }),
+);
+
+app.get(
+  '/api/rooms/:id',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const room = await store.getRoom(String(req.params.id));
+    const memberList = room ? await store.roomMembers(room.id) : [];
+    if (!room || !memberList.some((m) => m.h === h)) return res.status(404).json({ error: 'Run room not found.' });
+    res.json(roomView(room, memberList, viewerToday(req), h));
+  }),
+);
+
+// Change your own deposit. Allowed only before the room's first run day.
+app.patch(
+  '/api/rooms/:id/deposit',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const today = viewerToday(req);
+    const room = await store.getRoom(String(req.params.id));
+    const memberList = room ? await store.roomMembers(room.id) : [];
+    if (!room || !memberList.some((m) => m.h === h)) return res.status(404).json({ error: 'Run room not found.' });
+    const deposit = toDeposit(req.body?.deposit);
+    if (Number.isNaN(deposit)) return res.status(400).json({ error: depositError });
+    if (today >= room.start_date) return res.status(400).json({ error: 'Deposits are locked once the room has started.' });
+    await store.setRoomDeposit(room.id, h, deposit);
+    res.json(await loadRoomView(room, h, today));
+  }),
+);
+
+app.post(
+  '/api/rooms/:id/leave',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    await store.removeRoomMember(String(req.params.id), h);
     res.json({ ok: true });
   }),
 );

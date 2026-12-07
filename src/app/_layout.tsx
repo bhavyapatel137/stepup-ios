@@ -12,6 +12,7 @@ export default function RootLayout() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="setup" options={{ title: 'iPhone setup' }} />
         <Stack.Screen name="group/[id]" options={{ title: 'Group' }} />
+        <Stack.Screen name="room/[id]" options={{ title: 'Run room' }} />
       </Stack>
       <UpdateBanner />
     </StoreProvider>

@@ -39,7 +39,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/lib/rules.test.ts src/lib/vitals.test.ts server/server.test.mjs server/groups.test.mjs",
+    "test": "node --test src/lib/rules.test.ts src/lib/vitals.test.ts server/server.test.mjs server/groups.test.mjs server/rooms.test.mjs src/lib/runRooms.test.ts",
     "build:web": "expo export --platform web",
     "serve": "node server/index.mjs",
     "update:app": "eas update --channel preview --environment preview --non-interactive"

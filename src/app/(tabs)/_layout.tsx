@@ -14,6 +14,7 @@ export default function TabsLayout() {
       }}
     >
       <Tabs.Screen name="index" options={{ title: 'Today', tabBarIcon: icon('👟') }} />
+      <Tabs.Screen name="run" options={{ title: 'Run', tabBarIcon: icon('🏃') }} />
       <Tabs.Screen name="health" options={{ title: 'Health', tabBarIcon: icon('❤️') }} />
       <Tabs.Screen name="workout" options={{ title: 'Workout', tabBarIcon: icon('🏋️') }} />
       <Tabs.Screen name="challenges" options={{ title: 'Challenges', tabBarIcon: icon('🎯') }} />

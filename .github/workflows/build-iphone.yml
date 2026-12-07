@@ -11,7 +11,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    # Android test app files don't change the iPhone app, so they don't cost Mac minutes.
+    paths-ignore: ['**.md', 'variants/**', 'signing/**', 'scripts/android-test-config.mjs', 'public/app-version-test.json', '.github/workflows/android-test.yml']
 
 permissions:
   contents: write   # needed to publish the .ipa as a Release
