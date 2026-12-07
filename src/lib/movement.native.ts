@@ -6,12 +6,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import type { GpsPoint } from './gps';
+import { kmAlert, prepareKmAlerts } from './reminders';
 import { addDays, dateKey } from './rules';
+import { advanceKm, mmss, newKmTracker, type KmTracker } from './runStats';
 
 const TASK = 'streakr-location';
 const ON_KEY = 'streakr-movement-on';
 const ROUTE_ON_KEY = 'streakr-route-on';
 const ROUTE_KEY = 'streakr-route';
+/** Km alert state for the route being recorded; absent = no alerts. */
+const KM_KEY = 'streakr-route-km';
 const dayKey = (d: string) => `streakr-gps-${d}`;
 const KEEP_DAYS = 3;
 
@@ -48,7 +52,29 @@ async function save(locations: Location.LocationObject[]) {
     byDay.set(d, [...(byDay.get(d) ?? []), p]);
   }
   for (const [d, list] of byDay) await append(dayKey(d), list);
-  if ((await AsyncStorage.getItem(ROUTE_ON_KEY)) === '1') await append(ROUTE_KEY, pts);
+  if ((await AsyncStorage.getItem(ROUTE_ON_KEY)) === '1') {
+    await append(ROUTE_KEY, pts);
+    await announceKm(pts).catch(() => {});
+  }
+}
+
+type KmState = { tracker: KmTracker; targetKm: number | null };
+
+const clock = (sec: number) =>
+  sec >= 3600 ? `${Math.floor(sec / 3600)}:${mmss(sec % 3600).padStart(5, '0')}` : mmss(sec);
+
+/** Runs in the location task, so it works with the screen locked: a notification at every full km. */
+async function announceKm(pts: GpsPoint[]) {
+  const raw = await AsyncStorage.getItem(KM_KEY);
+  if (!raw) return;
+  const st = JSON.parse(raw) as KmState;
+  const { state, marks } = advanceKm(st.tracker, [...pts].sort((a, b) => a.t - b.t));
+  await AsyncStorage.setItem(KM_KEY, JSON.stringify({ ...st, tracker: state }));
+  const m = marks[marks.length - 1];
+  if (!m) return;
+  const left = st.targetKm ? st.targetKm - m.km : null;
+  const tail = left === null ? 'Keep going!' : left > 0 ? `${left} km to go.` : 'Target reached! Open Streakr and tap Finish.';
+  await kmAlert(`🏃 ${m.km} km · ${mmss(m.splitSec)}`, `That km took ${mmss(m.splitSec)}. Total ${clock(m.totalSec)}. ${tail}`);
 }
 
 TaskManager.defineTask<{ locations: Location.LocationObject[] }>(TASK, async ({ data, error }) => {
@@ -131,13 +157,23 @@ export async function loadPoints(day: string): Promise<GpsPoint[]> {
 
 // ---------- Workout routes ----------
 
-export async function startRoute(): Promise<string | null> {
+export type RouteOptions = { kmAlerts?: boolean; targetKm?: number };
+
+export async function startRoute(opts: RouteOptions = {}): Promise<string | null> {
   const err = await askPermission(false);
   if (err) return err;
   await AsyncStorage.multiSet([
     [ROUTE_ON_KEY, '1'],
     [ROUTE_KEY, '[]'],
   ]);
+  // Km alerts are a bonus: if notifications are off, the run still records.
+  const alerts = opts.kmAlerts ? await prepareKmAlerts().catch(() => false) : false;
+  if (alerts) {
+    const st: KmState = { tracker: newKmTracker(), targetKm: opts.targetKm ?? null };
+    await AsyncStorage.setItem(KM_KEY, JSON.stringify(st));
+  } else {
+    await AsyncStorage.removeItem(KM_KEY);
+  }
   try {
     await stopTask();
     await startTask(true);
@@ -165,6 +201,7 @@ export async function stopRoute(): Promise<GpsPoint[]> {
     [ROUTE_ON_KEY, '0'],
     [ROUTE_KEY, '[]'],
   ]);
+  await AsyncStorage.removeItem(KM_KEY);
   await stopTask().catch(() => {});
   if (await isMovementCheckOn()) await startTask(false).catch(() => {});
   return route;

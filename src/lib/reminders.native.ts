@@ -1,6 +1,7 @@
 // Local reminders (no server push needed). Phone app only.
 //  - the daily walk reminder (Profile), id DAILY_ID
 //  - run room reminders: the evening before and 30 minutes before each run, ids starting with "room:"
+//  - km alerts during a GPS run (sent straight away by the location task), id SPLIT_ID
 // Each kind is cancelled by its own ids, so turning one off never removes the other.
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
@@ -9,10 +10,11 @@ import type { ReminderItem } from './runRooms';
 export const remindersSupported = true;
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
+  handleNotification: async (n) => ({
     shouldShowBanner: true,
     shouldShowList: true,
-    shouldPlaySound: false,
+    // Km alerts ding even with the app open: the phone is usually in a pocket or armband.
+    shouldPlaySound: n.request.content.data?.kind === 'split',
     shouldSetBadge: false,
   }),
 });
@@ -83,4 +85,32 @@ export async function syncRunReminders(plan: ReminderItem[], ask: boolean): Prom
     });
   }
   return true;
+}
+
+// ---------- Km alerts during a run ----------
+
+const SPLIT_ID = 'km-split';
+
+/** Gets notifications ready for km alerts (may show the permission prompt). Returns false if they're not allowed. */
+export async function prepareKmAlerts(): Promise<boolean> {
+  if (!(await allowed(true))) return false;
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('splits', {
+      name: 'Km alerts during a run',
+      importance: Notifications.AndroidImportance.HIGH,
+      sound: 'default',
+      enableVibrate: true,
+      vibrationPattern: [0, 250, 150, 250],
+    });
+  }
+  return true;
+}
+
+/** Shows a km alert now. Each one replaces the last, so the shade holds only the latest km. */
+export async function kmAlert(title: string, body: string): Promise<void> {
+  await Notifications.scheduleNotificationAsync({
+    identifier: SPLIT_ID,
+    content: { title, body, sound: 'default', data: { kind: 'split' } },
+    trigger: Platform.OS === 'android' ? { channelId: 'splits' } : null,
+  });
 }

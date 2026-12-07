@@ -4,11 +4,14 @@ import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { RouteTrail } from '@/components/RouteTrail';
+import { SplitList } from '@/components/SplitList';
 import { Button, Card, colors, confirm, Muted, notify, SectionTitle, Title } from '@/components/ui';
 import { formatPace, trackStats, VERDICT_TEXT, type GpsPoint } from '@/lib/gps';
 import { readRoute, startRoute, stopRoute } from '@/lib/movement';
 import { dateKey, formatDuration, GPS_WORKOUTS, workoutKcal, WORKOUT_TYPES, type WorkoutType } from '@/lib/rules';
 import { targetProgress } from '@/lib/runRooms';
+import { kmSplits, mmss, runShareText } from '@/lib/runStats';
+import { appLink, shareOnWhatsApp, shareText } from '@/lib/share';
 import { activeSeconds, useStore, type ActiveWorkout, type RoomRun, type SendOutcome } from '@/lib/store';
 import { useLiveSteps } from '@/lib/useLiveSteps';
 
@@ -20,6 +23,8 @@ export default function WorkoutScreen() {
 function Picker() {
   const { state, startWorkout, deleteWorkout } = useStore();
   const [type, setType] = useState<WorkoutType>('gym');
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const today = dateKey(new Date());
   const weekAgo = Date.now() - 7 * 86400000;
   const week = state.workouts.filter((w) => Date.parse(w.start) >= weekAgo);
@@ -49,7 +54,7 @@ function Picker() {
           label="▶  Start"
           onPress={async () => {
             if (GPS_WORKOUTS.includes(type)) {
-              const err = await startRoute();
+              const err = await startRoute({ kmAlerts: state.profile.kmAlerts && type !== 'cycling' });
               if (err) notify(`${err}
 
 The workout will run without GPS.`);
@@ -70,6 +75,10 @@ The workout will run without GPS.`);
         <Mini value={`${weekMin}`} label="minutes (7 d)" />
         <Mini value={`${weekKcal}`} label="kcal (7 d)" />
       </View>
+      <Pressable style={s.statsLink} onPress={() => router.push('/stats')} accessibilityRole="button">
+        <Text style={s.statsLinkText}>📈 Running stats, personal bests and Wrapped</Text>
+        <Text style={s.statsLinkText}>›</Text>
+      </Pressable>
 
       <Card>
         <Title>History</Title>
@@ -81,37 +90,68 @@ The workout will run without GPS.`);
             dateKey(d) === today
               ? `Today ${d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`
               : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+          const hasKm = (w.distanceM ?? 0) >= 200;
+          const isOpen = openId === w.id;
+          const toggle = () => {
+            setOpenId(isOpen ? null : w.id);
+            setCopied(false);
+          };
+          const share = (how: typeof shareText) => how(runShareText(w, appLink())).then((r) => setCopied(r === 'copied'));
           return (
-            <Pressable
-              key={w.id}
-              style={s.hRow}
-              onLongPress={() => confirm('Delete workout?', `${t?.label} · ${when}`, 'Delete', () => deleteWorkout(w.id))}
-            >
-              {w.route && w.route.length > 1 ? (
-                <View style={{ marginRight: 10 }}>
-                  <RouteTrail route={w.route} size={48} dots={false} />
-                </View>
-              ) : (
-                <Text style={{ fontSize: 22, marginRight: 10 }}>{t?.emoji}</Text>
-              )}
-              <View style={{ flex: 1 }}>
-                <Text style={s.hTitle}>{t?.label}</Text>
-                <Muted>
-                  {when} · {formatDuration(w.activeSec)} · {w.steps.toLocaleString('en-IN')} steps
-                  {w.distanceM !== undefined ? ` · ${(w.distanceM / 1000).toFixed(2)} km` : ''}
-                </Muted>
-                {w.verdict && w.verdict !== 'no-gps' && (
-                  <Text style={[s.verdict, { color: w.verdict === 'ok' ? '#16A34A' : colors.danger }]}>
-                    {w.verdict === 'ok' ? '✓ ' : '⚠ '}
-                    {VERDICT_TEXT[w.verdict]}
-                  </Text>
+            <View key={w.id}>
+              <Pressable
+                style={s.hRow}
+                onPress={hasKm ? toggle : undefined}
+                onLongPress={() => confirm('Delete workout?', `${t?.label} · ${when}`, 'Delete', () => deleteWorkout(w.id))}
+              >
+                {w.route && w.route.length > 1 ? (
+                  <View style={{ marginRight: 10 }}>
+                    <RouteTrail route={w.route} size={48} dots={false} />
+                  </View>
+                ) : (
+                  <Text style={{ fontSize: 22, marginRight: 10 }}>{t?.emoji}</Text>
                 )}
-              </View>
-              <Text style={s.hKcal}>{w.kcal} kcal</Text>
-            </Pressable>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.hTitle}>{t?.label}</Text>
+                  <Muted>
+                    {when} · {formatDuration(w.activeSec)} · {w.steps.toLocaleString('en-IN')} steps
+                    {w.distanceM !== undefined ? ` · ${(w.distanceM / 1000).toFixed(2)} km` : ''}
+                  </Muted>
+                  {w.verdict && w.verdict !== 'no-gps' && (
+                    <Text style={[s.verdict, { color: w.verdict === 'ok' ? '#16A34A' : colors.danger }]}>
+                      {w.verdict === 'ok' ? '✓ ' : '⚠ '}
+                      {VERDICT_TEXT[w.verdict]}
+                    </Text>
+                  )}
+                </View>
+                <Text style={s.hKcal}>{w.kcal} kcal</Text>
+              </Pressable>
+              {isOpen && (
+                <View style={s.hMore}>
+                  <Muted>
+                    {formatPace(w.distanceM ?? 0, w.activeSec)} /km average
+                    {w.maxKmh ? ` · top ${w.maxKmh.toFixed(1)} km/h` : ''}
+                  </Muted>
+                  {w.splits?.length ? (
+                    <SplitList splits={w.splits} />
+                  ) : (
+                    <Muted>{w.type === 'cycling' ? 'No km splits for rides.' : 'Splits are saved for runs from this version on.'}</Muted>
+                  )}
+                  <View style={{ flexDirection: 'row', gap: 10 }}>
+                    <View style={{ flex: 1 }}>
+                      <Button label="WhatsApp" onPress={() => share(shareOnWhatsApp)} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Button kind="secondary" label="Share" onPress={() => share(shareText)} />
+                    </View>
+                  </View>
+                  {copied && <Muted>Copied. Paste it into any chat.</Muted>}
+                </View>
+              )}
+            </View>
           );
         })}
-        {state.workouts.length > 0 && <Muted>Long-press a workout to delete it.</Muted>}
+        {state.workouts.length > 0 && <Muted>Tap a GPS workout for splits and sharing. Long-press to delete.</Muted>}
       </Card>
     </ScrollView>
   );
@@ -168,6 +208,8 @@ function Running({ w }: { w: ActiveWorkout }) {
 
   const room = w.room;
   const reached = room ? stats.distanceM >= room.km * 1000 : false;
+  const showSplits = gpsOn && w.type !== 'cycling';
+  const split = showSplits ? kmSplits(route) : null;
 
   const save = async () => {
     setSaving(true);
@@ -238,6 +280,21 @@ function Running({ w }: { w: ActiveWorkout }) {
               ? 'Target reached. Tap Finish and the server checks your run.'
               : `Room run: ${room.km} km at 3:00 to 20:00 min/km. Keep the phone with you; the GPS route is checked when you finish.`}
           </Muted>
+        </Card>
+      )}
+
+      {split && (
+        <Card>
+          <View style={s.gpsHead}>
+            <Title>Km splits</Title>
+            {Platform.OS !== 'web' && state.profile.kmAlerts && <Text style={[s.gpsBadge, { color: colors.muted }]}>🔔 alert every km</Text>}
+          </View>
+          <SplitList splits={split.splits} current={{ m: split.currentM, sec: split.currentSec }} />
+          {split.splits.length > 0 && (
+            <Muted>
+              Last km {mmss(split.splits[split.splits.length - 1])}. Fastest {mmss(Math.min(...split.splits))}.
+            </Muted>
+          )}
         </Card>
       )}
 
@@ -344,7 +401,20 @@ const s = StyleSheet.create({
   },
   typeOn: { backgroundColor: colors.brand, borderColor: colors.brand },
   typeLbl: { fontSize: 11, fontWeight: '600', color: colors.text, textAlign: 'center', marginTop: 4 },
-  statsRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  statsRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  statsLink: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: colors.brandSoft,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    marginBottom: 12,
+  },
+  statsLinkText: { fontSize: 14, fontWeight: '700', color: colors.brand },
+  hMore: { paddingBottom: 12, gap: 8 },
   mini: { flex: 1, backgroundColor: colors.card, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, alignItems: 'center' },
   miniVal: { fontSize: 18, fontWeight: '800', color: colors.text },
   miniLbl: { fontSize: 11, color: colors.muted, marginTop: 2, textAlign: 'center' },

@@ -135,7 +135,7 @@ export default function RoomScreen() {
     }
     setStarting(true);
     try {
-      const err = await startRoute();
+      const err = await startRoute({ kmAlerts: state.profile.kmAlerts, targetKm: r.distanceKm });
       if (err) {
         notify(`${err}\n\nA room run is checked by GPS, so it needs location to start.`);
         return;

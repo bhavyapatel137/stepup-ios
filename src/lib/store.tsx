@@ -32,6 +32,7 @@ import { ApiError } from './account';
 import { loadPoints } from './movement';
 import { getRunPoints, uploadRoomRun, type RunResult, type RunUpload } from './rooms';
 import { packRoute } from './runRooms';
+import { kmSplits } from './runStats';
 import { provider } from './steps/provider';
 
 export type ActiveWorkout = {
@@ -300,6 +301,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           workout.maxKmh = +stats.maxKmh.toFixed(1);
           workout.verdict = workoutVerdict(w.type, steps, stats, route.length);
           workout.route = simplify(route.filter((p) => (p.acc ?? 0) <= 50)).map((p) => [+p.lat.toFixed(5), +p.lon.toFixed(5)]);
+          if (w.type !== 'cycling') {
+            const { splits } = kmSplits(route);
+            if (splits.length) workout.splits = splits;
+          }
         }
         // Room run: the raw route goes to the server, which measures and decides. Queued first so it survives the app closing.
         const upload: RunUpload | null = w.room
