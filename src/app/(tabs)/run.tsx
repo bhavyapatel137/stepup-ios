@@ -5,8 +5,10 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import { Button, Card, Chip, colors, confirm, Muted, TestModeBanner, Title } from '@/components/ui';
 import { ApiError, getMe, setMyName } from '@/lib/account';
 import { createRoom, joinRoom, listRooms, type RoomSummary } from '@/lib/rooms';
+import { useStore } from '@/lib/store';
 import { addDays, dateKey } from '@/lib/rules';
 import {
+  BOARD_TEXT,
   countdown,
   DEFAULT_START_MIN,
   depositLabel,
@@ -45,6 +47,7 @@ export default function RunRooms() {
   // join form
   const [code, setCode] = useState('');
   const [joinDeposit, setJoinDeposit] = useState<number>(0);
+  const { retryRoomRuns, syncRoomPoints } = useStore();
 
   const today = dateKey(new Date());
   const startDate = addDays(today, startOffset);
@@ -55,10 +58,12 @@ export default function RunRooms() {
 
   const load = useCallback(async () => {
     try {
+      await retryRoomRuns();
       const [me, list] = await Promise.all([getMe(), listRooms()]);
       setName(me.name);
       setRooms(list);
       setError(null);
+      syncRoomPoints();
     } catch (e) {
       // An older server without run rooms answers 404.
       setError(
@@ -70,7 +75,7 @@ export default function RunRooms() {
       );
       setRooms((r) => r ?? []);
     }
-  }, []);
+  }, [retryRoomRuns, syncRoomPoints]);
 
   useFocusEffect(
     useCallback(() => {
@@ -163,6 +168,12 @@ export default function RunRooms() {
                     : 'Running now'}
                 {r.myDeposit ? ` · your deposit ${depositLabel(r.myDeposit)}/run` : ' · free'}
               </Muted>
+              {r.myToday ? (
+                <Text style={[s.today, r.myToday.state === 'done' && { color: '#16A34A' }]}>
+                  Today: {BOARD_TEXT[r.myToday.state].icon} {r.window?.open && r.myToday.state === 'not-started' ? 'run window open now' : BOARD_TEXT[r.myToday.state].label}
+                </Text>
+              ) : null}
+              {r.myPoints > 0 && <Muted>{r.myPoints} points earned here</Muted>}
             </View>
             <Text style={s.chev}>›</Text>
           </Pressable>
@@ -299,6 +310,7 @@ const s = StyleSheet.create({
   timeBadge: { width: 58, height: 58, borderRadius: 14, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
   timeBadgeText: { color: colors.brand, fontWeight: '800', fontSize: 13, textAlign: 'center' },
   rName: { fontSize: 16, fontWeight: '700', color: colors.text },
+  today: { fontSize: 13, fontWeight: '700', color: colors.brand, marginTop: 2 },
   chev: { fontSize: 24, color: colors.muted },
   stepper: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 18, marginVertical: 6 },
   stepBtn: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },

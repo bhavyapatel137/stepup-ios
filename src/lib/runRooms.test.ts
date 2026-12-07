@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { countdown, formatTime, maxPoints, nextRun, runCount, stepTime } from './runRooms.ts';
+import { countdown, formatTime, MAX_UPLOAD_POINTS, maxPoints, nextRun, packRoute, runCount, stepTime, targetProgress } from './runRooms.ts';
 
 test('formats start times', () => {
   assert.equal(formatTime(300), '5:00 AM');
@@ -39,4 +39,22 @@ test('run counts and points are the same with or without a deposit', () => {
   assert.equal(runCount('weekends', 2, '2026-12-07'), 4);
   assert.equal(runCount('daily', 4, '2026-12-07'), 28);
   assert.equal(maxPoints(5, 1), 70); // ~70 points a week, as in the business model
+});
+
+test('room run upload: packs the route like the phone stores it, thins very long runs', () => {
+  const pts = Array.from({ length: 10 }, (_, i) => ({ t: 1000 * i, lat: 23.0225 + i * 1e-4, lon: 72.5714, acc: 4.6, mocked: i === 3 }));
+  const packed = packRoute(pts);
+  assert.deepEqual(packed[0], [0, 23.0225, 72.5714, 5, 0]);
+  assert.equal(packed[3][4], 1);
+  const long = Array.from({ length: 20000 }, (_, i) => ({ t: i * 2000, lat: 23, lon: 72, acc: null }));
+  const thin = packRoute(long);
+  assert.equal(thin.length, MAX_UPLOAD_POINTS);
+  assert.equal(thin[0][0], 0);
+  assert.equal(thin[thin.length - 1][0], 19999 * 2000);
+});
+
+test('distance progress towards the room target', () => {
+  assert.equal(targetProgress(2500, 5), 0.5);
+  assert.equal(targetProgress(6000, 5), 1);
+  assert.equal(targetProgress(-5, 5), 0);
 });

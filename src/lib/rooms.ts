@@ -2,6 +2,11 @@
 import { api } from './account.ts';
 import type { RunSchedule } from './runRooms.ts';
 
+/** What a runner is doing on today's run: shown on the room's today board. */
+export type BoardState = 'done' | 'running' | 'retry' | 'not-started' | 'sick';
+export type RunVerdict = 'ok' | 'no-gps' | 'fake-gps' | 'clock' | 'too-short' | 'too-fast' | 'too-slow' | 'vehicle' | 'steps';
+export type ResultStatus = 'done' | 'missed' | 'sick';
+
 export type RoomSummary = {
   id: string;
   code: string;
@@ -18,11 +23,32 @@ export type RoomSummary = {
   memberCount: number;
   /** Your own deposit per run (test mode). Other members' deposits are never sent to the app. */
   myDeposit: number | null;
+  /** Next run window that hasn't closed, by the server's clock. */
+  window: { day: string; opens: string; closes: string; open: boolean } | null;
+  /** Your state on today's run (null when there is no run today or it has settled). */
+  myToday: {
+    day: string;
+    state: BoardState;
+    verdict: RunVerdict | null;
+    reason: string | null;
+    distanceM: number | null;
+    durationSec: number | null;
+  } | null;
+  myPoints: number;
+  myBonusWeeks: number[];
+  /** Test-mode deposits returned to you and kept, over settled runs. */
+  myReturned: number;
+  myKept: number;
+  mySickDays: string[];
+  /** Sick days left this month, across all rooms. */
+  sickLeft: number;
 };
 
 export type RoomDetail = RoomSummary & {
   runDates: string[];
   members: { name: string; me: boolean; host: boolean }[];
+  board: { day: string; runners: { name: string; me: boolean; state: BoardState; minutes: number | null }[] } | null;
+  myResults: { day: string; status: ResultStatus; points: number; returned: number; kept: number }[];
 };
 
 export type NewRoom = {
@@ -35,11 +61,44 @@ export type NewRoom = {
   deposit: number;
 };
 
+export type RunResult = {
+  ok: boolean;
+  verdict: RunVerdict;
+  reason: string;
+  distanceM: number;
+  durationSec: number;
+  paceSec: number | null;
+  stepsChecked: boolean;
+  canRetry: boolean;
+};
+
+/** A finished room run waiting to upload: packed GPS points like the phone stores them. */
+export type RunUpload = {
+  roomId: string;
+  roomName: string;
+  day: string;
+  points: [number, number, number, number, 0 | 1][];
+  steps: number | null;
+};
+
 export const listRooms = () => api<{ rooms: RoomSummary[] }>('/api/rooms').then((r) => r.rooms);
 export const getRoom = (id: string) => api<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}`);
-export const createRoom = (input: NewRoom) => api<RoomDetail>('/api/rooms', { method: 'POST', body: input });
+export const createRoom = (input: NewRoom) =>
+  api<RoomDetail>('/api/rooms', { method: 'POST', body: { ...input, tzOffsetMin: -new Date().getTimezoneOffset() } });
 export const joinRoom = (code: string, deposit: number) =>
   api<RoomDetail>('/api/rooms/join', { method: 'POST', body: { code, deposit } });
 export const setRoomDeposit = (id: string, deposit: number) =>
   api<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}/deposit`, { method: 'PATCH', body: { deposit } });
 export const leaveRoom = (id: string) => api<{ ok: true }>(`/api/rooms/${encodeURIComponent(id)}/leave`, { method: 'POST' });
+
+/** Tap Start: the server checks the run window by its own clock and notes the start time. */
+export const startRoomRun = (id: string) =>
+  api<{ day: string; startedAt: string; targetKm: number; closes: string }>(`/api/rooms/${encodeURIComponent(id)}/start`, {
+    method: 'POST',
+  });
+export const uploadRoomRun = (u: RunUpload) =>
+  api<RunResult>(`/api/rooms/${encodeURIComponent(u.roomId)}/runs`, { method: 'POST', body: { day: u.day, points: u.points, steps: u.steps } });
+export const setSickDay = (id: string, day: string, off = false) =>
+  api<RoomDetail>(`/api/rooms/${encodeURIComponent(id)}/sick`, { method: 'POST', body: { day, off } });
+/** Points earned in rooms, each with a stable id so it is added to the points balance once. */
+export const getRunPoints = () => api<{ items: { id: string; points: number; reason: string }[] }>('/api/run-points').then((r) => r.items);

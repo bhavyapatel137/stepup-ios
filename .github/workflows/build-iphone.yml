@@ -2,17 +2,14 @@
 # The file is NOT signed for the App Store. You sign it on your own iPhone with a free
 # Apple ID using Sideloadly / SideStore (see INSTALL-IPHONE.md).
 #
-# Runs when you press "Run workflow" on the Actions tab, or when main changes.
-# Private repos get a limited number of free Mac minutes per month, so it does not
-# run on every small push to other branches.
+# Runs only when you press "Run workflow" on the Actions tab (Actions → Build iPhone app → Run workflow).
+# Private repos get about 2,000 free GitHub minutes a month and Mac minutes count 10×, so one ~30-minute
+# build uses ~300. Building on every change to main would use them up in a week; build when you want to
+# put a new version on an iPhone.
 name: Build iPhone app
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    # Android test app files don't change the iPhone app, so they don't cost Mac minutes.
-    paths-ignore: ['**.md', 'variants/**', 'signing/**', 'scripts/android-test-config.mjs', 'public/app-version-test.json', '.github/workflows/android-test.yml']
 
 permissions:
   contents: write   # needed to publish the .ipa as a Release
