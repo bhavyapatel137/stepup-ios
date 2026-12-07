@@ -4,6 +4,7 @@
 // Guardrails (same as rules.ts): each member's deposit is their own and test-mode only.
 // Finish the run: deposit back + points. Miss it: the company keeps that run's deposit.
 // Deposits never go to other members, and points are the same with or without a deposit.
+import type { BoardState, ResultStatus } from './rooms.ts';
 import { POINTS_PER_DAY_MET, WEEK_BONUS } from './rules.ts';
 
 export const RUN_DISTANCES_KM = [2, 3, 4, 5, 10] as const;
@@ -92,4 +93,39 @@ export function runCount(schedule: RunSchedule, weeks: number, startDay: string)
     d.setDate(d.getDate() + 1);
   }
   return n;
+}
+
+// ---------- Room runs (Start, upload, results) ----------
+
+export const BOARD_TEXT: Record<BoardState, { icon: string; label: string }> = {
+  done: { icon: '✅', label: 'Done' },
+  running: { icon: '🏃', label: 'Running now' },
+  retry: { icon: '↻', label: 'Not verified, can retry' },
+  'not-started': { icon: '○', label: 'Not started' },
+  sick: { icon: '🤒', label: 'Sick day' },
+};
+
+export const RESULT_TEXT: Record<ResultStatus, { icon: string; label: string }> = {
+  done: { icon: '✅', label: 'Done' },
+  missed: { icon: '✗', label: 'Missed' },
+  sick: { icon: '🤒', label: 'Sick day' },
+};
+
+/** Most GPS points sent for one run (2-second fixes cover 4 hours). */
+export const MAX_UPLOAD_POINTS = 7000;
+
+type Packed = [number, number, number, number, 0 | 1];
+/** Pack a route for upload, evenly thinned if it is very long (always keeps first and last). */
+export function packRoute(points: { t: number; lat: number; lon: number; acc: number | null; mocked?: boolean }[]): Packed[] {
+  let pts = points;
+  if (pts.length > MAX_UPLOAD_POINTS) {
+    const step = (pts.length - 1) / (MAX_UPLOAD_POINTS - 1);
+    pts = Array.from({ length: MAX_UPLOAD_POINTS }, (_, i) => points[Math.round(i * step)]);
+  }
+  return pts.map((p) => [p.t, +p.lat.toFixed(6), +p.lon.toFixed(6), Math.round(p.acc ?? 0), p.mocked ? 1 : 0]);
+}
+
+/** 0 to 1 progress towards the room's distance. */
+export function targetProgress(distanceM: number, km: number): number {
+  return Math.max(0, Math.min(1, distanceM / (km * 1000)));
 }

@@ -6,12 +6,17 @@
 // - Run rooms: a group run at a set time (e.g. 5:00 a.m.) and distance (2–10 km), joined with a code.
 //   Each member picks their own deposit per run (test mode, no real money). A deposit is only ever
 //   returned to its owner or kept by the company; other members never see or receive it.
+//   Room runs: Start opens only inside the room's window (server clock); the phone uploads raw GPS and the
+//   server checks it (server/runcheck.mjs). Each run day then settles as done / missed / sick:
+//   done = 10 points + deposit back, missed = deposit kept (max 3 a week), sick = deposit back (2 a month).
+//   +20 points for a full week. Points are the same with or without a deposit.
 // Storage: Postgres when DATABASE_URL is set (Render), otherwise in memory (local testing only).
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import pg from 'pg';
+import { checkRun, REASONS, unpackPoints } from './runcheck.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST = path.join(__dirname, '..', 'dist');
@@ -29,6 +34,17 @@ export const ROOM_SCHEDULES = ['weekdays', 'daily', 'weekends'];
 export const ROOM_WEEKS = [1, 2, 4];
 const ROOM_EARLIEST_MIN = 4 * 60; // 4:00 a.m.
 const ROOM_LATEST_MIN = 21 * 60; // 9:00 p.m.
+/** Start your run within this many minutes of the room's start time. */
+export const ROOM_START_WINDOW_MIN = 60;
+/** A run can be uploaded until this long after its window opened (slow 10 km + no signal). Then the day settles. */
+export const ROOM_UPLOAD_HOURS = 6;
+export const POINTS_PER_RUN = 10;
+export const WEEK_BONUS = 20;
+export const SICK_DAYS_PER_MONTH = 2;
+/** However many runs are missed, at most this many deposits are kept per calendar week (Mon–Sun). */
+export const WEEKLY_KEEP_CAP = 3;
+/** Rooms are in India time unless the creating phone says otherwise (minutes east of UTC). */
+const DEFAULT_TZ_OFFSET = 330;
 
 const hash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
@@ -58,6 +74,11 @@ function memoryStore() {
   const members = new Map(); // id -> Map(h -> joined_at)
   const rooms = new Map(); // id -> run room
   const roomMembers = new Map(); // id -> Map(h -> { deposit, joined_at })
+  const runs = new Map(); // `${room}|${h}|${day}` -> run attempt
+  const sick = new Map(); // `${room}|${h}|${day}` -> { room_id, h, day }
+  const results = new Map(); // `${room}|${h}|${day}` -> settled result
+  const bonuses = new Map(); // `${room}|${h}|${week}` -> week bonus
+  const k = (...a) => a.join('|');
   return {
     kind: 'memory',
     async init() {},
@@ -142,6 +163,52 @@ function memoryStore() {
     async roomsFor(h) {
       return [...rooms.values()].filter((r) => roomMembers.get(r.id)?.has(h)).reverse();
     },
+    async getRun(id, h, day) {
+      return runs.get(k(id, h, day)) ?? null;
+    },
+    async startRun(id, h, day, startedAt) {
+      runs.set(k(id, h, day), { room_id: id, h, day, started_at: startedAt, finished_at: null, verdict: null, distance_m: null, duration_s: null, steps: null });
+    },
+    async finishRun(id, h, day, f) {
+      const r = runs.get(k(id, h, day));
+      if (r) Object.assign(r, f);
+    },
+    async roomRuns(id) {
+      return [...runs.values()].filter((r) => r.room_id === id);
+    },
+    async addSick(id, h, day) {
+      sick.set(k(id, h, day), { room_id: id, h, day });
+    },
+    async removeSick(id, h, day) {
+      sick.delete(k(id, h, day));
+    },
+    async roomSick(id) {
+      return [...sick.values()].filter((r) => r.room_id === id);
+    },
+    async sickBetween(h, from, to) {
+      return [...sick.values()].filter((r) => r.h === h && r.day >= from && r.day <= to);
+    },
+    async addResults(rows) {
+      for (const r of rows) if (!results.has(k(r.room_id, r.h, r.day))) results.set(k(r.room_id, r.h, r.day), { ...r });
+    },
+    async roomResults(id) {
+      return [...results.values()].filter((r) => r.room_id === id);
+    },
+    async userResults(h) {
+      return [...results.values()].filter((r) => r.h === h);
+    },
+    async keptCount(h, from, to) {
+      return [...results.values()].filter((r) => r.h === h && r.kept > 0 && r.day >= from && r.day <= to).length;
+    },
+    async addBonus(id, h, week, points) {
+      if (!bonuses.has(k(id, h, week))) bonuses.set(k(id, h, week), { room_id: id, h, week, points });
+    },
+    async roomBonuses(id) {
+      return [...bonuses.values()].filter((b) => b.room_id === id);
+    },
+    async userBonuses(h) {
+      return [...bonuses.values()].filter((b) => b.h === h);
+    },
   };
 }
 
@@ -194,6 +261,46 @@ const SCHEMA = `
           deposit_test INTEGER NOT NULL DEFAULT 0,
           joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           PRIMARY KEY (room_id, token_hash)
+        );
+        ALTER TABLE run_rooms ADD COLUMN IF NOT EXISTS tz_offset_min INTEGER NOT NULL DEFAULT 330;
+        CREATE TABLE IF NOT EXISTS run_room_runs (
+          room_id TEXT NOT NULL REFERENCES run_rooms(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          day DATE NOT NULL,
+          started_at TIMESTAMPTZ NOT NULL,
+          finished_at TIMESTAMPTZ,
+          verdict TEXT,
+          distance_m INTEGER,
+          duration_s INTEGER,
+          steps INTEGER,
+          PRIMARY KEY (room_id, token_hash, day)
+        );
+        CREATE TABLE IF NOT EXISTS run_sick_days (
+          room_id TEXT NOT NULL REFERENCES run_rooms(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          day DATE NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (room_id, token_hash, day)
+        );
+        CREATE TABLE IF NOT EXISTS run_room_results (
+          room_id TEXT NOT NULL REFERENCES run_rooms(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          day DATE NOT NULL,
+          status TEXT NOT NULL,
+          points INTEGER NOT NULL,
+          deposit INTEGER NOT NULL,
+          returned INTEGER NOT NULL,
+          kept INTEGER NOT NULL,
+          settled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (room_id, token_hash, day)
+        );
+        CREATE TABLE IF NOT EXISTS run_room_bonuses (
+          room_id TEXT NOT NULL REFERENCES run_rooms(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL REFERENCES users(token_hash) ON DELETE CASCADE,
+          week INTEGER NOT NULL,
+          points INTEGER NOT NULL,
+          settled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          PRIMARY KEY (room_id, token_hash, week)
         );`;
 
 function pgStore(url) {
@@ -203,7 +310,10 @@ function pgStore(url) {
   });
   const q = (text, params) => pool.query(text, params);
   const GROUP_COLS = `id, code, name, goal_steps, days, to_char(start_date, 'YYYY-MM-DD') AS start_date, created_by`;
-  const ROOM_COLS = `id, code, name, start_min, distance_km, schedule, weeks, to_char(start_date, 'YYYY-MM-DD') AS start_date, created_by`;
+  const ROOM_COLS = `id, code, name, start_min, distance_km, schedule, weeks, to_char(start_date, 'YYYY-MM-DD') AS start_date, created_by, tz_offset_min`;
+  const DAY = (col) => `to_char(${col}, 'YYYY-MM-DD') AS ${col}`;
+  const RUN_COLS = `room_id, token_hash AS h, ${DAY('day')}, started_at, finished_at, verdict, distance_m, duration_s, steps`;
+  const RESULT_COLS = `room_id, token_hash AS h, ${DAY('day')}, status, points, deposit, returned, kept`;
   return {
     kind: 'postgres',
     async init() {
@@ -286,9 +396,9 @@ function pgStore(url) {
     },
     async createRoom(r) {
       await q(
-        `INSERT INTO run_rooms (id, code, name, start_min, distance_km, schedule, weeks, start_date, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [r.id, r.code, r.name, r.start_min, r.distance_km, r.schedule, r.weeks, r.start_date, r.created_by],
+        `INSERT INTO run_rooms (id, code, name, start_min, distance_km, schedule, weeks, start_date, created_by, tz_offset_min)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [r.id, r.code, r.name, r.start_min, r.distance_km, r.schedule, r.weeks, r.start_date, r.created_by, r.tz_offset_min],
       );
     },
     async getRoom(id) {
@@ -321,12 +431,75 @@ function pgStore(url) {
     async roomsFor(h) {
       const r = await q(
         `SELECT r.id, r.code, r.name, r.start_min, r.distance_km, r.schedule, r.weeks,
-           to_char(r.start_date, 'YYYY-MM-DD') AS start_date, r.created_by
+           to_char(r.start_date, 'YYYY-MM-DD') AS start_date, r.created_by, r.tz_offset_min
          FROM run_rooms r JOIN run_room_members m ON m.room_id = r.id
          WHERE m.token_hash = $1 ORDER BY r.created_at DESC`,
         [h],
       );
       return r.rows;
+    },
+    async getRun(id, h, day) {
+      return (await q(`SELECT ${RUN_COLS} FROM run_room_runs WHERE room_id = $1 AND token_hash = $2 AND day = $3`, [id, h, day])).rows[0] ?? null;
+    },
+    async startRun(id, h, day, startedAt) {
+      await q(
+        `INSERT INTO run_room_runs (room_id, token_hash, day, started_at) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (room_id, token_hash, day) DO UPDATE SET started_at = EXCLUDED.started_at, finished_at = NULL,
+           verdict = NULL, distance_m = NULL, duration_s = NULL, steps = NULL`,
+        [id, h, day, new Date(startedAt)],
+      );
+    },
+    async finishRun(id, h, day, f) {
+      await q(
+        `UPDATE run_room_runs SET finished_at = $4, verdict = $5, distance_m = $6, duration_s = $7, steps = $8
+         WHERE room_id = $1 AND token_hash = $2 AND day = $3`,
+        [id, h, day, new Date(f.finished_at), f.verdict, f.distance_m, f.duration_s, f.steps],
+      );
+    },
+    async roomRuns(id) {
+      return (await q(`SELECT ${RUN_COLS} FROM run_room_runs WHERE room_id = $1`, [id])).rows;
+    },
+    async addSick(id, h, day) {
+      await q('INSERT INTO run_sick_days (room_id, token_hash, day) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [id, h, day]);
+    },
+    async removeSick(id, h, day) {
+      await q('DELETE FROM run_sick_days WHERE room_id = $1 AND token_hash = $2 AND day = $3', [id, h, day]);
+    },
+    async roomSick(id) {
+      return (await q(`SELECT room_id, token_hash AS h, ${DAY('day')} FROM run_sick_days WHERE room_id = $1`, [id])).rows;
+    },
+    async sickBetween(h, from, to) {
+      return (
+        await q(`SELECT room_id, token_hash AS h, ${DAY('day')} FROM run_sick_days WHERE token_hash = $1 AND day BETWEEN $2 AND $3`, [h, from, to])
+      ).rows;
+    },
+    async addResults(rows) {
+      for (const r of rows) {
+        await q(
+          `INSERT INTO run_room_results (room_id, token_hash, day, status, points, deposit, returned, kept)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING`,
+          [r.room_id, r.h, r.day, r.status, r.points, r.deposit, r.returned, r.kept],
+        );
+      }
+    },
+    async roomResults(id) {
+      return (await q(`SELECT ${RESULT_COLS} FROM run_room_results WHERE room_id = $1`, [id])).rows;
+    },
+    async userResults(h) {
+      return (await q(`SELECT ${RESULT_COLS} FROM run_room_results WHERE token_hash = $1`, [h])).rows;
+    },
+    async keptCount(h, from, to) {
+      const r = await q('SELECT count(*)::int AS n FROM run_room_results WHERE token_hash = $1 AND kept > 0 AND day BETWEEN $2 AND $3', [h, from, to]);
+      return r.rows[0].n;
+    },
+    async addBonus(id, h, week, points) {
+      await q('INSERT INTO run_room_bonuses (room_id, token_hash, week, points) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [id, h, week, points]);
+    },
+    async roomBonuses(id) {
+      return (await q('SELECT room_id, token_hash AS h, week, points FROM run_room_bonuses WHERE room_id = $1', [id])).rows;
+    },
+    async userBonuses(h) {
+      return (await q('SELECT room_id, token_hash AS h, week, points FROM run_room_bonuses WHERE token_hash = $1', [h])).rows;
     },
   };
 }
@@ -479,6 +652,92 @@ export function roomRunDates(room) {
   return out;
 }
 
+// ----- room run times (server clock) -----
+const MIN_MS = 60_000;
+const tzOf = (room) => (Number.isFinite(room.tz_offset_min) ? room.tz_offset_min : DEFAULT_TZ_OFFSET);
+/** The room's local date at server time `now` (ms). */
+export const roomLocalDay = (room, now) => new Date(now + tzOf(room) * MIN_MS).toISOString().slice(0, 10);
+/** Server time (ms) when the run window of `day` opens. */
+export const windowOpens = (room, day) => parseDay(day) + (room.start_min - tzOf(room)) * MIN_MS;
+export const windowCloses = (room, day) => windowOpens(room, day) + ROOM_START_WINDOW_MIN * MIN_MS;
+/** After this the day can no longer take an upload and is settled. */
+export const settlesAt = (room, day) => windowOpens(room, day) + ROOM_UPLOAD_HOURS * 60 * MIN_MS;
+const mondayOf = (day) => addDays(day, -((weekday(day) + 6) % 7));
+const monthOf = (day) => [`${day.slice(0, 7)}-01`, `${day.slice(0, 7)}-31`];
+
+/**
+ * Settle every run day of a room whose upload time is over, for every member who had joined by then.
+ * done = verified run: 10 points + deposit back. sick = deposit back. missed = deposit kept, but never more
+ * than WEEKLY_KEEP_CAP deposits per runner per calendar week. Week bonus: every run day that week done or
+ * sick (at least one done) = +20. Results are written once and never change.
+ */
+export async function settleRoom(room, now = Date.now()) {
+  const dates = roomRunDates(room);
+  const due = dates.filter((d) => settlesAt(room, d) <= now);
+  if (!due.length) return;
+  const [members, runs, sickRows, results, bonuses] = await Promise.all([
+    store.roomMembers(room.id),
+    store.roomRuns(room.id),
+    store.roomSick(room.id),
+    store.roomResults(room.id),
+    store.roomBonuses(room.id),
+  ]);
+  const key = (h, d) => `${h}|${d}`;
+  const have = new Map(results.map((r) => [key(r.h, r.day), r]));
+  const ok = new Set(runs.filter((r) => r.verdict === 'ok').map((r) => key(r.h, r.day)));
+  const ill = new Set(sickRows.map((r) => key(r.h, r.day)));
+  const fresh = [];
+  for (const d of due) {
+    for (const m of members) {
+      if (have.has(key(m.h, d))) continue;
+      if (new Date(m.joined_at).getTime() > windowCloses(room, d)) continue; // joined after that run
+      const status = ok.has(key(m.h, d)) ? 'done' : ill.has(key(m.h, d)) ? 'sick' : 'missed';
+      const deposit = m.deposit ?? 0;
+      const row = { room_id: room.id, h: m.h, day: d, status, deposit, points: 0, returned: 0, kept: 0 };
+      if (status === 'done') {
+        row.points = POINTS_PER_RUN;
+        row.returned = deposit;
+      } else if (status === 'sick') {
+        row.returned = deposit;
+      } else if (deposit > 0) {
+        const mon = mondayOf(d);
+        const sun = addDays(mon, 6);
+        const keptThisWeek =
+          (await store.keptCount(m.h, mon, sun)) + fresh.filter((r) => r.h === m.h && r.kept > 0 && r.day >= mon && r.day <= sun).length;
+        if (keptThisWeek >= WEEKLY_KEEP_CAP) row.returned = deposit;
+        else row.kept = deposit;
+      }
+      fresh.push(row);
+      have.set(key(m.h, d), row);
+    }
+  }
+  if (fresh.length) await store.addResults(fresh);
+
+  const hasBonus = new Set(bonuses.map((b) => `${b.h}|${b.week}`));
+  for (let w = 0; w < room.weeks; w++) {
+    const from = addDays(room.start_date, w * 7);
+    const to = addDays(from, 6);
+    const weekDates = dates.filter((d) => d >= from && d <= to);
+    if (!weekDates.length || !weekDates.every((d) => due.includes(d))) continue;
+    for (const m of members) {
+      if (hasBonus.has(`${m.h}|${w}`)) continue;
+      const rs = weekDates.map((d) => have.get(key(m.h, d)));
+      if (rs.every((r) => r && (r.status === 'done' || r.status === 'sick')) && rs.some((r) => r.status === 'done')) {
+        await store.addBonus(room.id, m.h, w, WEEK_BONUS);
+      }
+    }
+  }
+}
+
+/** What each runner is doing on a run day, for the room's today board. No deposits, ever. */
+export function boardState(run, isSick, now) {
+  if (run?.verdict === 'ok') return 'done';
+  if (isSick) return 'sick';
+  if (run && !run.verdict && now - new Date(run.started_at).getTime() < 4 * 60 * MIN_MS) return 'running';
+  if (run?.verdict) return 'retry';
+  return 'not-started';
+}
+
 /** Room as the viewer sees it. Only the viewer's own deposit is ever included. */
 export function roomView(room, memberList, today, viewerHash) {
   const dates = roomRunDates(room);
@@ -511,14 +770,87 @@ const toDeposit = (v) => {
 };
 const depositError = `Deposit must be one of: ${ROOM_DEPOSITS.map((d) => (d ? `₹${d}` : 'Free')).join(', ')}.`;
 
-async function loadRoomView(room, h, today) {
-  return roomView(room, await store.roomMembers(room.id), today, h);
+/**
+ * Room view plus the live run parts: run window (server clock), today board, the viewer's own results,
+ * points, test deposits and sick days. Settles finished days first.
+ */
+async function fullRoomView(room, h, today, now = Date.now()) {
+  await settleRoom(room, now);
+  const [memberList, runs, sickRows, results, bonuses] = await Promise.all([
+    store.roomMembers(room.id),
+    store.roomRuns(room.id),
+    store.roomSick(room.id),
+    store.roomResults(room.id),
+    store.roomBonuses(room.id),
+  ]);
+  const view = roomView(room, memberList, today, h);
+  const dates = view.runDates;
+  const localDay = roomLocalDay(room, now);
+  // The run day the board shows: today's run, until it settles.
+  const boardDay = dates.includes(localDay) && settlesAt(room, localDay) > now ? localDay : null;
+  const runOf = (mh, d) => runs.find((r) => r.h === mh && r.day === d);
+  const sickOf = (mh, d) => sickRows.some((r) => r.h === mh && r.day === d);
+  const order = { done: 0, running: 1, retry: 2, 'not-started': 3, sick: 4 };
+  const board = boardDay
+    ? memberList
+        .map((m) => {
+          const run = runOf(m.h, boardDay);
+          const state = boardState(run, sickOf(m.h, boardDay), now);
+          return {
+            name: m.name || 'Runner',
+            me: m.h === h,
+            state,
+            minutes: state === 'done' && run.duration_s ? Math.round(run.duration_s / 60) : null,
+          };
+        })
+        .sort((a, b) => order[a.state] - order[b.state] || a.name.localeCompare(b.name))
+    : [];
+  const mine = results.filter((r) => r.h === h).sort((a, b) => a.day.localeCompare(b.day));
+  const myBonuses = bonuses.filter((b) => b.h === h);
+  const [m1, m2] = monthOf(localDay);
+  const sickUsed = (await store.sickBetween(h, m1, m2)).length;
+  const myRun = boardDay ? runOf(h, boardDay) : null;
+  const next = dates.find((d) => windowCloses(room, d) > now) ?? null;
+  return {
+    ...view,
+    window: next
+      ? { day: next, opens: new Date(windowOpens(room, next)).toISOString(), closes: new Date(windowCloses(room, next)).toISOString(), open: windowOpens(room, next) <= now }
+      : null,
+    board: boardDay ? { day: boardDay, runners: board } : null,
+    myToday: boardDay
+      ? {
+          day: boardDay,
+          state: boardState(myRun, sickOf(h, boardDay), now),
+          verdict: myRun?.verdict ?? null,
+          reason: myRun?.verdict && myRun.verdict !== 'ok' ? REASONS[myRun.verdict] ?? myRun.verdict : null,
+          distanceM: myRun?.distance_m ?? null,
+          durationSec: myRun?.duration_s ?? null,
+        }
+      : null,
+    myResults: mine.map(({ day, status, points, returned, kept }) => ({ day, status, points, returned, kept })),
+    myPoints: mine.reduce((n, r) => n + r.points, 0) + myBonuses.reduce((n, b) => n + b.points, 0),
+    myBonusWeeks: myBonuses.map((b) => b.week).sort(),
+    myReturned: mine.reduce((n, r) => n + r.returned, 0),
+    myKept: mine.reduce((n, r) => n + r.kept, 0),
+    mySickDays: sickRows.filter((r) => r.h === h).map((r) => r.day).sort(),
+    sickLeft: Math.max(0, SICK_DAYS_PER_MONTH - sickUsed),
+  };
+}
+
+/** Today's state in a room for the rooms list (no board). */
+function listState(full) {
+  const { members, runDates, board, myResults, ...r } = full;
+  return r;
 }
 
 // ---------- app ----------
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '20kb' }));
+// Uploaded room runs carry raw GPS (up to a few thousand points); everything else is small.
+const smallJson = express.json({ limit: '20kb' });
+const runJson = express.json({ limit: '600kb' });
+const RUN_UPLOAD = /^\/api\/rooms\/[^/]+\/runs$/;
+app.use((req, res, next) => (RUN_UPLOAD.test(req.path) ? runJson : smallJson)(req, res, next));
 app.use(express.urlencoded({ extended: false, limit: '20kb' })); // Shortcuts sometimes send form bodies
 // The Android/iPhone app calls the API from a different origin than the website.
 app.use('/api', (req, res, next) => {
@@ -754,8 +1086,8 @@ app.get(
     if (!h) return;
     const today = viewerToday(req);
     const list = await store.roomsFor(h);
-    const views = await Promise.all(list.map((r) => loadRoomView(r, h, today)));
-    res.json({ rooms: views.map(({ members, runDates, ...r }) => r) });
+    const views = await Promise.all(list.map((r) => fullRoomView(r, h, today)));
+    res.json({ rooms: views.map(listState) });
   }),
 );
 
@@ -773,6 +1105,7 @@ app.post(
     const schedule = String(b.schedule ?? '');
     const start = String(b.startDate ?? today);
     const deposit = toDeposit(b.deposit);
+    const tz = Math.round(Number(b.tzOffsetMin ?? DEFAULT_TZ_OFFSET));
     if (name.length < 2) return res.status(400).json({ error: 'Room name must be at least 2 characters.' });
     if (!(startMin >= ROOM_EARLIEST_MIN && startMin <= ROOM_LATEST_MIN && startMin % 15 === 0)) {
       return res.status(400).json({ error: 'Start time must be between 4:00 a.m. and 9:00 p.m., in 15-minute steps.' });
@@ -799,6 +1132,7 @@ app.post(
       weeks,
       start_date: start,
       created_by: h,
+      tz_offset_min: tz >= -720 && tz <= 840 ? tz : DEFAULT_TZ_OFFSET,
     };
     if (roomRunDates(room).length === 0) return res.status(400).json({ error: 'That schedule has no run days.' });
     let code = newInviteCode();
@@ -806,7 +1140,7 @@ app.post(
     room.code = code;
     await store.createRoom(room);
     await store.addRoomMember(room.id, h, deposit);
-    res.status(201).json(await loadRoomView(room, h, today));
+    res.status(201).json(await fullRoomView(room, h, today));
   }),
 );
 
@@ -833,7 +1167,7 @@ app.post(
       }
       await store.addRoomMember(room.id, h, deposit);
     }
-    res.json(await loadRoomView(room, h, today));
+    res.json(await fullRoomView(room, h, today));
   }),
 );
 
@@ -845,7 +1179,132 @@ app.get(
     const room = await store.getRoom(String(req.params.id));
     const memberList = room ? await store.roomMembers(room.id) : [];
     if (!room || !memberList.some((m) => m.h === h)) return res.status(404).json({ error: 'Run room not found.' });
-    res.json(roomView(room, memberList, viewerToday(req), h));
+    res.json(await fullRoomView(room, h, viewerToday(req)));
+  }),
+);
+
+/** The room, if the viewer is a member; otherwise sends 404 and returns null. */
+async function memberRoom(req, res, h) {
+  const room = await store.getRoom(String(req.params.id));
+  const memberList = room ? await store.roomMembers(room.id) : [];
+  if (!room || !memberList.some((m) => m.h === h)) {
+    res.status(404).json({ error: 'Run room not found.' });
+    return null;
+  }
+  return room;
+}
+
+// Tap Start: allowed only inside today's run window, by the server's clock. Records the start time.
+app.post(
+  '/api/rooms/:id/start',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const room = await memberRoom(req, res, h);
+    if (!room) return;
+    const now = Date.now();
+    const day = roomLocalDay(room, now);
+    if (!roomRunDates(room).includes(day)) return res.status(400).json({ error: 'There is no run in this room today.' });
+    if (now < windowOpens(room, day)) return res.status(400).json({ error: 'The run window has not opened yet.' });
+    if (now > windowCloses(room, day)) return res.status(400).json({ error: "Today's run window has closed." });
+    if ((await store.roomSick(room.id)).some((r) => r.h === h && r.day === day)) {
+      return res.status(400).json({ error: "You've taken today as a sick day. Remove it first to run." });
+    }
+    const prev = await store.getRun(room.id, h, day);
+    if (prev?.verdict === 'ok') return res.status(409).json({ error: "You've already finished today's run ✓" });
+    await store.startRun(room.id, h, day, now);
+    res.json({ day, startedAt: new Date(now).toISOString(), targetKm: room.distance_km, closes: new Date(windowCloses(room, day)).toISOString() });
+  }),
+);
+
+// Upload a finished run: raw GPS points + steps. The server measures and decides (server/runcheck.mjs).
+app.post(
+  '/api/rooms/:id/runs',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const room = await memberRoom(req, res, h);
+    if (!room) return;
+    const now = Date.now();
+    const day = String(req.body?.day ?? '');
+    const run = DATE_RE.test(day) ? await store.getRun(room.id, h, day) : null;
+    if (!run) return res.status(400).json({ error: 'No started run found for that day. Tap Start in the room first.' });
+    if (run.verdict) return res.status(409).json({ error: 'This run was already checked.', verdict: run.verdict });
+    if (now > settlesAt(room, day)) return res.status(400).json({ error: 'Too late to upload this run; the day has been settled.' });
+    const points = unpackPoints(req.body?.points);
+    if (!points) return res.status(400).json({ error: 'The GPS data could not be read.' });
+    const rawSteps = req.body?.steps;
+    const steps = rawSteps === null || rawSteps === undefined ? null : Math.max(0, Math.min(100000, Math.round(Number(rawSteps)) || 0));
+    const result = checkRun({ points, steps, targetKm: room.distance_km, startedAt: new Date(run.started_at).getTime(), receivedAt: now });
+    await store.finishRun(room.id, h, day, {
+      finished_at: now,
+      verdict: result.verdict,
+      distance_m: result.distanceM,
+      duration_s: result.durationSec,
+      steps,
+    });
+    const canRetry = result.verdict !== 'ok' && now <= windowCloses(room, day);
+    res.json({
+      ok: result.verdict === 'ok',
+      verdict: result.verdict,
+      reason: REASONS[result.verdict],
+      distanceM: result.distanceM,
+      durationSec: result.durationSec,
+      paceSec: result.paceSec,
+      stepsChecked: result.stepsChecked,
+      canRetry,
+    });
+  }),
+);
+
+// Sick day: for a run that hasn't closed yet, 2 a month across all rooms. Can be removed before the window opens.
+app.post(
+  '/api/rooms/:id/sick',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const room = await memberRoom(req, res, h);
+    if (!room) return;
+    const now = Date.now();
+    const day = String(req.body?.day ?? '');
+    if (!roomRunDates(room).includes(day)) return res.status(400).json({ error: 'That is not a run day in this room.' });
+    if (req.body?.off) {
+      if (now >= windowOpens(room, day)) return res.status(400).json({ error: 'The run window has opened; the sick day stays.' });
+      await store.removeSick(room.id, h, day);
+      return res.json(await fullRoomView(room, h, viewerToday(req), now));
+    }
+    if (now > windowCloses(room, day)) return res.status(400).json({ error: 'That run window has already closed.' });
+    if ((await store.getRun(room.id, h, day))?.verdict === 'ok') return res.status(400).json({ error: 'You already ran that day ✓' });
+    const [m1, m2] = monthOf(day);
+    const used = await store.sickBetween(h, m1, m2);
+    if (!used.some((r) => r.room_id === room.id && r.day === day) && used.length >= SICK_DAYS_PER_MONTH) {
+      return res.status(400).json({ error: `You've used both sick days for this month (${SICK_DAYS_PER_MONTH} a month).` });
+    }
+    await store.addSick(room.id, h, day);
+    res.json(await fullRoomView(room, h, viewerToday(req), now));
+  }),
+);
+
+// Points earned in run rooms, with stable ids so the phone can add each to its points balance exactly once.
+app.get(
+  '/api/run-points',
+  route(async (req, res) => {
+    const h = await requireUser(req, res);
+    if (!h) return;
+    const rooms = await store.roomsFor(h);
+    for (const r of rooms) await settleRoom(r);
+    const names = new Map(rooms.map((r) => [r.id, r.name]));
+    const items = [
+      ...(await store.userResults(h))
+        .filter((r) => r.points > 0)
+        .map((r) => ({ id: `room:${r.room_id}:${r.day}`, points: r.points, reason: `Run done · ${names.get(r.room_id) ?? 'run room'} · ${r.day}` })),
+      ...(await store.userBonuses(h)).map((b) => ({
+        id: `room:${b.room_id}:w${b.week}`,
+        points: b.points,
+        reason: `Full week bonus · ${names.get(b.room_id) ?? 'run room'}`,
+      })),
+    ];
+    res.json({ items });
   }),
 );
 
@@ -863,7 +1322,7 @@ app.patch(
     if (Number.isNaN(deposit)) return res.status(400).json({ error: depositError });
     if (today >= room.start_date) return res.status(400).json({ error: 'Deposits are locked once the room has started.' });
     await store.setRoomDeposit(room.id, h, deposit);
-    res.json(await loadRoomView(room, h, today));
+    res.json(await fullRoomView(room, h, today));
   }),
 );
 

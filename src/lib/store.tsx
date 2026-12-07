@@ -28,7 +28,10 @@ import {
   workoutKcal,
 } from './rules.ts';
 import { checkDay, simplify, trackStats, workoutVerdict, type GpsPoint } from './gps';
+import { ApiError } from './account';
 import { loadPoints } from './movement';
+import { getRunPoints, uploadRoomRun, type RunResult, type RunUpload } from './rooms';
+import { packRoute } from './runRooms';
 import { provider } from './steps/provider';
 
 export type ActiveWorkout = {
@@ -38,7 +41,14 @@ export type ActiveWorkout = {
   pausedSec: number;
   /** Set while paused. */
   pausedAt: string | null;
+  /** Set when this is a run for a run room: uploaded to the server for checking when it ends. */
+  room?: RoomRun;
 };
+
+export type RoomRun = { id: string; name: string; day: string; km: number };
+
+/** Outcome of sending a room run: the server's verdict, a refusal, or kept on the phone to retry. */
+export type SendOutcome = { kind: 'checked'; result: RunResult } | { kind: 'refused'; error: string } | { kind: 'queued' };
 
 /** Seconds actually exercised so far (pauses excluded). */
 export function activeSeconds(w: ActiveWorkout, now = Date.now()): number {
@@ -59,6 +69,8 @@ type State = {
   accessAsked: boolean;
   workouts: Workout[];
   activeWorkout: ActiveWorkout | null;
+  /** Finished room runs not yet accepted by the server (no signal etc.). Retried automatically. */
+  pendingRuns: RunUpload[];
 };
 
 const KEY = 'stepup-state-v1';
@@ -72,6 +84,7 @@ const initial: State = {
   accessAsked: false,
   workouts: [],
   activeWorkout: null,
+  pendingRuns: [],
 };
 
 const uid = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -87,11 +100,20 @@ type Ctx = {
   settlePastDays(): Promise<number>;
   redeem(rewardId: string): string | null;
   fetchDay(date: Date): Promise<DaySteps>;
-  startWorkout(type: WorkoutType): void;
+  startWorkout(type: WorkoutType, room?: RoomRun): void;
   pauseWorkout(): void;
   resumeWorkout(): void;
-  /** Saves the workout. liveSteps is used when the health store can't give a figure. */
-  finishWorkout(liveSteps: number, route?: GpsPoint[]): Promise<Workout | null>;
+  /**
+   * Saves the workout. liveSteps is used when the health store can't give a figure.
+   * For a room run it also queues the upload and returns it; send it with sendRoomRun.
+   */
+  finishWorkout(liveSteps: number, route?: GpsPoint[]): Promise<{ workout: Workout; upload: RunUpload | null } | null>;
+  /** Upload a finished room run for the server to check. Kept on the phone if there is no signal. */
+  sendRoomRun(u: RunUpload): Promise<SendOutcome>;
+  /** Retry room runs that couldn't be sent earlier. */
+  retryRoomRuns(): Promise<void>;
+  /** Add points earned in run rooms (settled on the server) to the points balance, each once. */
+  syncRoomPoints(): Promise<void>;
   discardWorkout(): void;
   deleteWorkout(id: string): void;
 };
@@ -132,6 +154,40 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const strideM = estimateDistanceKm(1000, stateRef.current.profile);
     const gps = checkDay(day.samples, points, day.total, strideM, exempt);
     return { ...day, gps, gpsExcluded: gps.excluded };
+  }, []);
+
+  const sendRoomRun = useCallback(async (u: RunUpload): Promise<SendOutcome> => {
+    const same = (x: RunUpload) => x.roomId === u.roomId && x.day === u.day;
+    const drop = () => setState((s) => ({ ...s, pendingRuns: s.pendingRuns.filter((x) => !same(x)) }));
+    try {
+      const result = await uploadRoomRun(u);
+      drop();
+      return { kind: 'checked', result };
+    } catch (e) {
+      // 4xx: the server has answered for good (already checked, too late...). Anything else: retry later.
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401) {
+        drop();
+        return { kind: 'refused', error: e.message };
+      }
+      setState((s) => (s.pendingRuns.some(same) ? s : { ...s, pendingRuns: [...s.pendingRuns, u] }));
+      return { kind: 'queued' };
+    }
+  }, []);
+
+  const retryRoomRuns = useCallback(async () => {
+    for (const u of stateRef.current.pendingRuns) await sendRoomRun(u);
+  }, [sendRoomRun]);
+
+  const syncRoomPoints = useCallback(async () => {
+    const items = await getRunPoints().catch(() => null);
+    if (!items?.length) return;
+    setState((s) => {
+      const have = new Set(s.ledger.map((e) => e.id));
+      const add = items.filter((i) => !have.has(i.id));
+      if (!add.length) return s;
+      const at = new Date().toISOString();
+      return { ...s, ledger: [...s.ledger, ...add.map((i) => ({ id: i.id, at, delta: i.points, reason: i.reason }))] };
+    });
   }, []);
 
   const settlePastDays = useCallback(async () => {
@@ -184,11 +240,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       points,
       fetchDay,
       settlePastDays,
+      sendRoomRun,
+      retryRoomRuns,
+      syncRoomPoints,
       setProfile: (profile) => setState((s) => ({ ...s, profile })),
       markAccessAsked: () => setState((s) => ({ ...s, accessAsked: true })),
-      startWorkout(type) {
+      startWorkout(type, room) {
         setState((s) =>
-          s.activeWorkout ? s : { ...s, activeWorkout: { type, startedAt: new Date().toISOString(), pausedSec: 0, pausedAt: null } },
+          s.activeWorkout
+            ? s
+            : { ...s, activeWorkout: { type, startedAt: new Date().toISOString(), pausedSec: 0, pausedAt: null, ...(room ? { room } : {}) } },
         );
       },
       pauseWorkout() {
@@ -236,8 +297,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           workout.verdict = workoutVerdict(w.type, steps, stats, route.length);
           workout.route = simplify(route.filter((p) => (p.acc ?? 0) <= 50)).map((p) => [+p.lat.toFixed(5), +p.lon.toFixed(5)]);
         }
-        setState((s) => ({ ...s, activeWorkout: null, workouts: [workout, ...s.workouts].slice(0, 200) }));
-        return workout;
+        // Room run: the raw route goes to the server, which measures and decides. Queued first so it survives the app closing.
+        const upload: RunUpload | null = w.room
+          ? { roomId: w.room.id, roomName: w.room.name, day: w.room.day, points: packRoute(route ?? []), steps: steps > 0 ? steps : null }
+          : null;
+        setState((s) => ({
+          ...s,
+          activeWorkout: null,
+          workouts: [workout, ...s.workouts].slice(0, 200),
+          pendingRuns: upload ? [...s.pendingRuns.filter((x) => x.roomId !== upload.roomId || x.day !== upload.day), upload] : s.pendingRuns,
+        }));
+        return { workout, upload };
       },
       discardWorkout: () => setState((s) => ({ ...s, activeWorkout: null })),
       deleteWorkout: (id) => setState((s) => ({ ...s, workouts: s.workouts.filter((w) => w.id !== id) })),
@@ -282,7 +352,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return null;
       },
     };
-  }, [state, loaded, fetchDay, settlePastDays]);
+  }, [state, loaded, fetchDay, settlePastDays, sendRoomRun, retryRoomRuns, syncRoomPoints]);
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }

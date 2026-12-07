@@ -1,5 +1,6 @@
 // Gym / workout mode: live timer, live steps and live calories, with history.
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { RouteTrail } from '@/components/RouteTrail';
@@ -7,7 +8,8 @@ import { Button, Card, colors, confirm, Muted, notify, SectionTitle, Title } fro
 import { formatPace, trackStats, VERDICT_TEXT, type GpsPoint } from '@/lib/gps';
 import { readRoute, startRoute, stopRoute } from '@/lib/movement';
 import { dateKey, formatDuration, GPS_WORKOUTS, workoutKcal, WORKOUT_TYPES, type WorkoutType } from '@/lib/rules';
-import { activeSeconds, useStore, type ActiveWorkout } from '@/lib/store';
+import { targetProgress } from '@/lib/runRooms';
+import { activeSeconds, useStore, type ActiveWorkout, type RoomRun, type SendOutcome } from '@/lib/store';
 import { useLiveSteps } from '@/lib/useLiveSteps';
 
 export default function WorkoutScreen() {
@@ -117,7 +119,7 @@ The workout will run without GPS.`);
 
 function Running({ w }: { w: ActiveWorkout }) {
   useScreenOn();
-  const { state, pauseWorkout, resumeWorkout, finishWorkout, discardWorkout } = useStore();
+  const { state, pauseWorkout, resumeWorkout, finishWorkout, discardWorkout, sendRoomRun } = useStore();
   const [now, setNow] = useState(Date.now());
   const live = useLiveSteps(true);
   // Live steps counted from when this screen opened (or the workout started).
@@ -164,12 +166,32 @@ function Running({ w }: { w: ActiveWorkout }) {
   const gpsFresh = last && now - last.t < 15_000;
   const trail = route.filter((p) => (p.acc ?? 0) <= 50).map((p) => [p.lat, p.lon] as [number, number]);
 
-  const finish = async () => {
+  const room = w.room;
+  const reached = room ? stats.distanceM >= room.km * 1000 : false;
+
+  const save = async () => {
     setSaving(true);
     const finalRoute = gpsOn ? await stopRoute().catch(() => route) : undefined;
-    await finishWorkout(steps, finalRoute); // the saved workout appears at the top of History
+    const done = await finishWorkout(steps, finalRoute); // the saved workout appears at the top of History
     setSaving(false);
+    if (room && done?.upload) {
+      // A room run: the server measures the route and decides. Show the answer, then the room.
+      const out = await sendRoomRun(done.upload);
+      notify(outcomeText(out, room));
+      // Back to the room the run was started from (not a second copy of it on top).
+      router.dismissTo({ pathname: '/room/[id]', params: { id: room.id } });
+    }
   };
+
+  const finish = () =>
+    room && !reached
+      ? confirm(
+          'Finish before the distance?',
+          `You've covered ${(stats.distanceM / 1000).toFixed(2)} of ${room.km} km by GPS. A shorter run won't count for the room.`,
+          'Finish anyway',
+          save,
+        )
+      : save();
 
   const discard = () =>
     confirm('Discard workout?', 'This workout will not be saved.', 'Discard', () => {
@@ -199,6 +221,25 @@ function Running({ w }: { w: ActiveWorkout }) {
           </View>
         )}
       </Card>
+
+      {room && (
+        <Card>
+          <View style={s.gpsHead}>
+            <Title>{room.name}</Title>
+            <Text style={[s.gpsBadge, { color: reached ? '#16A34A' : colors.brand }]}>
+              {reached ? '✓ Distance done' : `${Math.max(0, room.km - stats.distanceM / 1000).toFixed(2)} km to go`}
+            </Text>
+          </View>
+          <View style={s.bar}>
+            <View style={[s.barFill, { width: `${Math.round(targetProgress(stats.distanceM, room.km) * 100)}%` }, reached && { backgroundColor: '#16A34A' }]} />
+          </View>
+          <Muted>
+            {reached
+              ? 'Target reached. Tap Finish and the server checks your run.'
+              : `Room run: ${room.km} km at 3:00 to 20:00 min/km. Keep the phone with you; the GPS route is checked when you finish.`}
+          </Muted>
+        </Card>
+      )}
 
       {gpsOn && (
         <Card style={{ alignItems: 'center' }}>
@@ -239,6 +280,19 @@ function Running({ w }: { w: ActiveWorkout }) {
       </Muted>
     </ScrollView>
   );
+}
+
+function outcomeText(out: SendOutcome, room: RoomRun): string {
+  if (out.kind === 'queued') {
+    return 'No connection right now. Your run is saved on this phone and will upload by itself. Open the room to retry.';
+  }
+  if (out.kind === 'refused') return out.error;
+  const r = out.result;
+  const facts = `${(r.distanceM / 1000).toFixed(2)} km in ${formatDuration(r.durationSec)}${r.paceSec ? ` (${formatPace(r.distanceM, r.durationSec)} /km)` : ''}`;
+  if (r.ok) {
+    return `✅ Run verified! ${facts}.\n\n${room.name}: your 10 points (and any deposit) are settled a few hours after the run window closes.`;
+  }
+  return `⚠ Not verified: ${r.reason}\n\n${facts}.${r.canRetry ? '\n\nThe run window is still open, so you can start again from the room.' : ''}`;
 }
 
 /** Keep the screen on during a workout so the timer stays visible. Best effort: some browsers refuse. */
@@ -305,4 +359,6 @@ const s = StyleSheet.create({
   verdict: { fontSize: 12, fontWeight: '600', marginTop: 2 },
   gpsHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', alignSelf: 'stretch' },
   gpsBadge: { fontSize: 12, fontWeight: '600' },
+  bar: { height: 10, borderRadius: 5, backgroundColor: colors.brandSoft, overflow: 'hidden', marginVertical: 10 },
+  barFill: { height: 10, borderRadius: 5, backgroundColor: colors.brand },
 });

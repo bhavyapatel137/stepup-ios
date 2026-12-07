@@ -35,7 +35,9 @@ This is the **same Streakr app** as on Android, built for iPhone. It's installed
 - **No-laptop option (advanced):** **SideStore** refreshes from the phone itself. Setup needs the laptop once and is fiddlier: https://docs.sidestore.io
 
 ## E. When there's a new version
-Download the new **StepUp.ipa** from the Releases link (B) and repeat **C3–C5**. Your data is kept.
+A new iPhone file is only built when you ask for it (it uses GitHub's limited free Mac minutes):
+GitHub → **Actions** → **Build iPhone app** → **Run workflow**. About 30 minutes later, download the new
+**StepUp.ipa** from the Releases link (B) and repeat **C3–C5**. Your data is kept.
 
 ---
 

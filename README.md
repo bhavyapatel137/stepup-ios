@@ -83,6 +83,10 @@ Browsers cannot read Apple Health, so a free **Apple Shortcut** on the iPhone se
   - `POST /api/steps` `{ token, date: "YYYY-MM-DD", steps }` ← called by the Shortcut
   - `GET /api/steps?date=…` with `Authorization: Bearer <token>` ← called by the web app
   - `GET/PATCH /api/me`, `GET/POST /api/groups`, `POST /api/groups/join`, `GET /api/groups/:id`, `POST /api/groups/:id/leave`
+  - Run rooms: `GET/POST /api/rooms`, `POST /api/rooms/join`, `GET /api/rooms/:id`, `PATCH /api/rooms/:id/deposit`,
+    `POST /api/rooms/:id/leave`, `POST /api/rooms/:id/start` (only inside the run window, server clock),
+    `POST /api/rooms/:id/runs` (raw GPS + steps; checked by `server/runcheck.mjs`), `POST /api/rooms/:id/sick`,
+    `GET /api/run-points` (settled room points with stable ids, added to the phone's points once)
 - Run the server tests against a real Postgres: set `PG_TEST_URL` before `npm test`.
 - Storage: Postgres when `DATABASE_URL` is set, otherwise in memory (local testing only).
 - The in-app **iPhone setup** page shows the sync code, sync address and how to build the Shortcut.
