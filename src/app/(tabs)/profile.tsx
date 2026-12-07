@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Button, Card, Chip, colors, confirm, Muted, notify, Title } from '@/components/ui';
 import { getAccountCode, getMe, setMyName, switchAccount } from '@/lib/account';
+import { disableMovementCheck, enableMovementCheck, isMovementCheckOn, movementSupported } from '@/lib/movement';
 import { cancelReminders, remindersSupported, scheduleDailyReminder } from '@/lib/reminders';
 import { provider } from '@/lib/steps/provider';
 import { useStore } from '@/lib/store';
@@ -28,6 +29,7 @@ export default function Profile() {
   const [showCode, setShowCode] = useState(false);
   const [restore, setRestore] = useState('');
   const [serverError, setServerError] = useState<string | null>(null);
+  const [moveOn, setMoveOn] = useState(false);
 
   // Show saved values once they have loaded from storage.
   useEffect(() => {
@@ -54,8 +56,20 @@ export default function Profile() {
   useFocusEffect(
     useCallback(() => {
       loadAccount();
+      isMovementCheckOn().then(setMoveOn).catch(() => {});
     }, [loadAccount]),
   );
+
+  const toggleMovement = async (on: boolean) => {
+    if (!on) {
+      await disableMovementCheck();
+      setMoveOn(false);
+      return;
+    }
+    const err = await enableMovementCheck();
+    if (err) return notify(err);
+    setMoveOn(true);
+  };
 
   const money = state.money.reduce(
     (acc, m) => {
@@ -96,7 +110,7 @@ export default function Profile() {
       return;
     }
     const ok = await scheduleDailyReminder(hour, p.stepGoal);
-    if (!ok) return notify('Notifications are turned off for StepUp. Allow them in your phone settings to get reminders.');
+    if (!ok) return notify('Notifications are turned off for Streakr. Allow them in your phone settings to get reminders.');
     setProfile({ ...p, reminderHour: hour });
   };
 
@@ -150,7 +164,30 @@ export default function Profile() {
             </View>
           </>
         ) : (
-          <Muted>Reminders work in the StepUp phone app. In the web version, set an iPhone alarm or a Shortcut automation instead.</Muted>
+          <Muted>Reminders work in the Streakr phone app. In the web version, set an iPhone alarm or a Shortcut automation instead.</Muted>
+        )}
+      </Card>
+
+      <Card>
+        <Title>📍 Movement check (anti-cheat)</Title>
+        {movementSupported ? (
+          <>
+            <Muted>
+              Uses low-power location every few minutes to confirm your steps come from real walking. Steps counted in a vehicle (auto,
+              bike, bus) or while a fake-GPS app is on are removed. If the phone barely moves, up to 4,000 steps a day still count (home
+              and office walking); more than that needs a treadmill or gym workout. Location stays on this phone and is deleted after 3
+              days. Required for staked challenges.
+            </Muted>
+            <View style={s.wrap}>
+              <Chip label="Off" selected={!moveOn} onPress={() => toggleMovement(false)} />
+              <Chip label="On" selected={moveOn} onPress={() => toggleMovement(true)} />
+            </View>
+            {moveOn && <Muted>When asked, choose "Allow all the time". A small Streakr notification shows while it runs.</Muted>}
+          </>
+        ) : (
+          <Muted>
+            The all-day check needs the phone app. On the web you can still record GPS-checked walks and runs from the Workout tab.
+          </Muted>
         )}
       </Card>
 

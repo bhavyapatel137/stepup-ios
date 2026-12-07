@@ -2,7 +2,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { InstallHint } from '@/components/InstallHint';
-import { Button, Card, colors, Muted, Title } from '@/components/ui';
+import { BrandHeader, Button, Card, colors, Muted, Title } from '@/components/ui';
 import {
   addDays,
   bestDay,
@@ -37,12 +37,10 @@ export default function Today() {
   const live = useLiveSteps(avail?.ok === true);
   const liveRef = useRef(live);
   liveRef.current = live;
-  // Verified count at the last refresh, and the live sensor value at that moment.
   const base = useRef({ verified: 0, live: 0 });
 
   const today = days.length ? days[days.length - 1] : null;
 
-  /** Full reload: availability + 14 days of history + settle finished challenge days. */
   const load = useCallback(async () => {
     setRefreshing(true);
     setError(null);
@@ -56,7 +54,7 @@ export default function Today() {
       setDays(result);
       base.current = { verified: verifiedSteps(result[result.length - 1]), live: liveRef.current };
       setUpdatedAt(new Date());
-      uploadDays(result); // group leaderboards (phone app only; runs in the background)
+      uploadDays(result);
       await settlePastDays();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -65,20 +63,17 @@ export default function Today() {
     }
   }, [fetchDay, settlePastDays]);
 
-  /** Light refresh: today only. Runs automatically while the screen is open. */
   const refreshToday = useCallback(async () => {
     try {
       const d = await fetchDay(new Date());
       setDays((prev) => {
-        if (!prev.length || prev[prev.length - 1].date !== d.date) return prev; // day rolled over: full load handles it
+        if (!prev.length || prev[prev.length - 1].date !== d.date) return prev;
         return [...prev.slice(0, -1), d];
       });
       base.current = { verified: verifiedSteps(d), live: liveRef.current };
       setUpdatedAt(new Date());
       uploadDays([d]);
-    } catch {
-      // Keep showing the last good value.
-    }
+    } catch {}
   }, [fetchDay]);
 
   useFocusEffect(
@@ -89,11 +84,9 @@ export default function Today() {
         else refreshToday();
       }, provider.refreshMs);
       return () => clearInterval(t);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [load, refreshToday]),
   );
 
-  // Coming back to the app (or tab) triggers a fresh read straight away.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (s) => s === 'active' && load());
     let onVis: (() => void) | undefined;
@@ -107,7 +100,6 @@ export default function Today() {
     };
   }, [load]);
 
-  // Re-render every 5 s so "updated X s ago" stays current.
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 5000);
     return () => clearInterval(t);
@@ -130,12 +122,10 @@ export default function Today() {
   const max = Math.max(goal, ...week.map(verifiedSteps));
 
   const cal = dayCalories(today, p);
-  // If live steps are ahead of the health store, add their estimated calories.
   const extraKcal = cal.measured ? 0 : estimateCalories(shown, p) - estimateCalories(verified, p);
   const todayKey = dateKey(new Date());
   const todaysWorkouts = state.workouts.filter((w) => dateKey(new Date(w.start)) === todayKey);
   const workoutKcal = todaysWorkouts.reduce((s, w) => s + w.kcal, 0);
-  // When estimating, add workout calories on top of steps, minus what those workout steps already counted.
   const workoutExtra = cal.measured
     ? 0
     : todaysWorkouts.reduce((s, w) => s + Math.max(0, w.kcal - estimateCalories(w.steps, p)), 0);
@@ -150,9 +140,10 @@ export default function Today() {
   return (
     <ScrollView
       style={{ backgroundColor: colors.bg }}
-      contentContainerStyle={{ padding: 16 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} />}
+      contentContainerStyle={{ padding: 16, paddingTop: 10 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} tintColor={colors.brand} />}
     >
+      <BrandHeader />
       <InstallHint />
 
       {avail && !avail.ok && (
@@ -182,23 +173,23 @@ export default function Today() {
         </Card>
       )}
 
-      <Card style={{ alignItems: 'center' }}>
+      <Card style={{ alignItems: 'center', paddingVertical: 24 }}>
         <View style={s.liveRow}>
-          <View style={[s.dot, { backgroundColor: isLive ? colors.brand : colors.muted }]} />
+          <View style={[s.liveDot, { backgroundColor: isLive ? colors.brand : colors.muted }]} />
           <Text style={s.liveText}>
             {isLive ? 'Live' : 'Auto-refresh'}
             {secsAgo !== null ? ` · updated ${secsAgo < 5 ? 'just now' : `${secsAgo}s ago`}` : ''}
           </Text>
         </View>
-        <Text style={s.big}>{shown.toLocaleString('en-IN')}</Text>
+        <Text style={s.bigNum}>{shown.toLocaleString('en-IN')}</Text>
         <Muted>
           steps today · goal {goal.toLocaleString('en-IN')}
           {active ? ' (challenge)' : ''}
         </Muted>
-        <View style={s.track}>
-          <View style={[s.fill, { width: `${pct * 100}%` }]} />
+        <View style={s.progressTrack}>
+          <View style={[s.progressFill, { width: `${pct * 100}%` }]} />
         </View>
-        <View style={s.row}>
+        <View style={s.statsRow}>
           <Stat label="km (est.)" value={estimateDistanceKm(shown, p).toFixed(2)} />
           <Stat label="verified" value={verified.toLocaleString('en-IN')} />
           <Stat label="to goal" value={Math.max(0, goal - shown).toLocaleString('en-IN')} />
@@ -209,17 +200,18 @@ export default function Today() {
             impossible pace.
           </Text>
         )}
+        {today?.gps && <GpsLine g={today.gps} />}
       </Card>
 
       <Card>
         <View style={s.headRow}>
-          <Title>🔥 Calories</Title>
+          <Title>Calories</Title>
           <Text style={s.kcalBig}>
             {kcalTotal} <Text style={s.kcalGoal}>/ {p.kcalGoal} kcal</Text>
           </Text>
         </View>
-        <View style={[s.track, { marginVertical: 8, backgroundColor: '#FEF0C7' }]}>
-          <View style={[s.fill, { width: `${kcalPct * 100}%`, backgroundColor: '#F79009' }]} />
+        <View style={[s.progressTrack, { marginVertical: 8, backgroundColor: colors.accentSoft }]}>
+          <View style={[s.progressFill, { width: `${kcalPct * 100}%`, backgroundColor: colors.accent }]} />
         </View>
         <Muted>
           {cal.measured
@@ -229,8 +221,8 @@ export default function Today() {
         </Muted>
       </Card>
 
-      <View style={s.statsRow}>
-        <MiniStat emoji="🏆" value={`${streak}`} label={streak === 1 ? 'day streak' : 'day streak'} />
+      <View style={s.miniRow}>
+        <MiniStat emoji="🔥" value={`${streak}`} label={streak === 1 ? 'day streak' : 'day streak'} />
         <MiniStat emoji="⭐" value={best ? verifiedSteps(best).toLocaleString('en-IN') : '0'} label="best (14 d)" />
         <MiniStat emoji="📅" value={weekTotal.toLocaleString('en-IN')} label="last 7 days" />
       </View>
@@ -269,10 +261,11 @@ export default function Today() {
           {week.map((d) => {
             const v = verifiedSteps(d);
             const h = max ? Math.max(4, (v / max) * 120) : 4;
+            const hit = v >= goal;
             return (
               <View key={d.date} style={s.barCol}>
                 <Text style={s.barVal}>{v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}</Text>
-                <View style={[s.bar, { height: h, backgroundColor: v >= goal ? colors.brand : '#A6F4C5' }]} />
+                <View style={[s.bar, { height: h, backgroundColor: hit ? colors.brand : colors.brandMid, opacity: hit ? 1 : 0.4 }]} />
                 <Text style={s.barLbl}>{parseKey(d.date).toLocaleDateString('en-IN', { weekday: 'narrow' })}</Text>
               </View>
             );
@@ -296,6 +289,23 @@ export default function Today() {
   );
 }
 
+function GpsLine({ g }: { g: NonNullable<DaySteps['gps']> }) {
+  const fmt = (n: number) => n.toLocaleString('en-IN');
+  if (g.excluded === 0) {
+    return <Text style={[s.gpsLine, { color: '#16A34A' }]}>📍 GPS check passed · {fmt(g.checked)} steps checked</Text>;
+  }
+  const parts = [
+    g.vehicle > 0 && `${fmt(g.vehicle)} in a vehicle`,
+    g.fakeGps > 0 && `${fmt(g.fakeGps)} with fake GPS`,
+    g.stationary > 0 && `${fmt(g.stationary)} without moving (4,000 allowed)`,
+  ].filter(Boolean);
+  return (
+    <Text style={[s.gpsLine, { color: colors.danger }]}>
+      📍 GPS check removed {fmt(g.excluded)} steps: {parts.join(', ')}.
+    </Text>
+  );
+}
+
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <View style={{ alignItems: 'center', flex: 1 }}>
@@ -308,7 +318,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 function MiniStat({ emoji, value, label }: { emoji: string; value: string; label: string }) {
   return (
     <View style={s.mini}>
-      <Text style={{ fontSize: 18 }}>{emoji}</Text>
+      <Text style={{ fontSize: 20 }}>{emoji}</Text>
       <Text style={s.miniVal}>{value}</Text>
       <Text style={s.miniLbl}>{label}</Text>
     </View>
@@ -317,28 +327,29 @@ function MiniStat({ emoji, value, label }: { emoji: string; value: string; label
 
 const s = StyleSheet.create({
   liveRow: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-end' },
-  dot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
+  liveDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6 },
   liveText: { fontSize: 12, color: colors.muted },
-  big: { fontSize: 52, fontWeight: '800', color: colors.text },
-  track: { height: 12, alignSelf: 'stretch', backgroundColor: colors.brandSoft, borderRadius: 999, marginVertical: 14, overflow: 'hidden' },
-  fill: { height: 12, backgroundColor: colors.brand, borderRadius: 999 },
-  row: { flexDirection: 'row', alignSelf: 'stretch' },
+  bigNum: { fontSize: 56, fontWeight: '800', color: colors.text, letterSpacing: -2 },
+  progressTrack: { height: 12, alignSelf: 'stretch', backgroundColor: colors.brandSoft, borderRadius: 999, marginVertical: 14, overflow: 'hidden' },
+  progressFill: { height: 12, backgroundColor: colors.brand, borderRadius: 999 },
+  statsRow: { flexDirection: 'row', alignSelf: 'stretch' },
   statVal: { fontSize: 18, fontWeight: '700', color: colors.text },
   warn: { marginTop: 10, color: colors.warn, fontSize: 12, textAlign: 'center' },
+  gpsLine: { marginTop: 10, fontSize: 12, fontWeight: '600', textAlign: 'center' },
   headRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   kcalBig: { fontSize: 22, fontWeight: '800', color: colors.text },
   kcalGoal: { fontSize: 13, fontWeight: '500', color: colors.muted },
-  statsRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
-  mini: { flex: 1, backgroundColor: colors.card, borderRadius: 16, borderWidth: 1, borderColor: colors.border, padding: 12, alignItems: 'center' },
-  miniVal: { fontSize: 17, fontWeight: '800', color: colors.text, marginTop: 4 },
+  miniRow: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+  mini: { flex: 1, backgroundColor: colors.card, borderRadius: 20, borderWidth: 1, borderColor: colors.border, padding: 14, alignItems: 'center', shadowColor: '#EA580C', shadowOpacity: 0.03, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
+  miniVal: { fontSize: 20, fontWeight: '800', color: colors.text, marginTop: 4 },
   miniLbl: { fontSize: 11, color: colors.muted, marginTop: 2, textAlign: 'center' },
   link: { color: colors.brand, fontWeight: '700', fontSize: 15 },
   wRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.border },
   wTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
-  wKcal: { fontSize: 15, fontWeight: '700', color: '#B54708' },
+  wKcal: { fontSize: 15, fontWeight: '700', color: colors.warn },
   bars: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', height: 160, marginBottom: 8 },
   barCol: { alignItems: 'center', flex: 1 },
-  bar: { width: 18, borderRadius: 6 },
+  bar: { width: 20, borderRadius: 8 },
   barVal: { fontSize: 10, color: colors.muted, marginBottom: 4 },
   barLbl: { fontSize: 12, color: colors.muted, marginTop: 4 },
 });

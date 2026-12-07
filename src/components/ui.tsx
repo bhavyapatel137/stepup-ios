@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { Alert, Image, Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 
-/** Yes/No dialog that also works in web browsers (React Native's Alert does nothing on web). */
 export function confirm(title: string, message: string, okLabel: string, onOk: () => void) {
   if (Platform.OS === 'web') {
     if (globalThis.confirm?.(`${title}\n\n${message}`)) onOk();
@@ -19,16 +18,21 @@ export function notify(message: string) {
 }
 
 export const colors = {
-  bg: '#F6F7F9',
+  bg: '#FFFAF5',
   card: '#FFFFFF',
-  text: '#14171F',
-  muted: '#667085',
-  brand: '#0E9F6E',
-  brandSoft: '#DEF7EC',
-  warn: '#B54708',
-  warnSoft: '#FEF0C7',
-  danger: '#B42318',
-  border: '#E4E7EC',
+  text: '#1C1917',
+  muted: '#78716C',
+  brand: '#EA580C',
+  brandSoft: '#FFF7ED',
+  brandMid: '#FB923C',
+  accent: '#F59E0B',
+  accentSoft: '#FEF3C7',
+  warn: '#B45309',
+  warnSoft: '#FEF3C7',
+  danger: '#DC2626',
+  border: '#F5E6D3',
+  gradient1: '#EA580C',
+  gradient2: '#F59E0B',
 };
 
 export function Card({ children, style }: { children: ReactNode; style?: ViewStyle }) {
@@ -37,6 +41,26 @@ export function Card({ children, style }: { children: ReactNode; style?: ViewSty
 
 export function Title({ children }: { children: ReactNode }) {
   return <Text style={s.title}>{children}</Text>;
+}
+
+export function SectionTitle({ children }: { children: ReactNode }) {
+  return <Text style={s.sectionTitle}>{children}</Text>;
+}
+
+/** Logo + wordmark with today's date, for the top of the Today screen. */
+export function BrandHeader() {
+  const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' });
+  return (
+    <View style={s.brandRow}>
+      <Image source={require('../../assets/icon.png')} style={s.logo} accessibilityLabel="Streakr logo" />
+      <View>
+        <Text style={s.wordmark}>
+          Streak<Text style={{ color: colors.brand }}>r</Text>
+        </Text>
+        <Text style={s.date}>{today}</Text>
+      </View>
+    </View>
+  );
 }
 
 export function Muted({ children }: { children: ReactNode }) {
@@ -88,15 +112,20 @@ export function TestModeBanner() {
 }
 
 const s = StyleSheet.create({
-  card: { backgroundColor: colors.card, borderRadius: 16, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: colors.border },
-  title: { fontSize: 17, fontWeight: '700', color: colors.text, marginBottom: 8 },
+  card: { backgroundColor: colors.card, borderRadius: 20, padding: 18, marginBottom: 14, borderWidth: 1, borderColor: colors.border, shadowColor: '#EA580C', shadowOpacity: 0.04, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
+  title: { fontSize: 18, fontWeight: '700', color: colors.text, marginBottom: 8, letterSpacing: -0.3 },
+  sectionTitle: { fontSize: 28, fontWeight: '800', color: colors.text, marginBottom: 14, letterSpacing: -0.5 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 16 },
+  logo: { width: 44, height: 44, borderRadius: 12 },
+  wordmark: { fontSize: 28, fontWeight: '800', color: colors.text, letterSpacing: -0.8 },
+  date: { fontSize: 13, color: colors.muted, fontWeight: '600', marginTop: -2 },
   muted: { fontSize: 13, color: colors.muted, lineHeight: 18 },
-  btn: { backgroundColor: colors.brand, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center', marginTop: 8 },
+  btn: { backgroundColor: colors.brand, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 18, alignItems: 'center', marginTop: 10 },
   btnSecondary: { backgroundColor: colors.brandSoft },
-  btnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  chip: { borderWidth: 1, borderColor: colors.border, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14, marginRight: 8, marginBottom: 8, backgroundColor: '#fff' },
+  btnText: { color: '#fff', fontWeight: '700', fontSize: 15, letterSpacing: -0.2 },
+  chip: { borderWidth: 1.5, borderColor: colors.border, borderRadius: 999, paddingVertical: 9, paddingHorizontal: 16, marginRight: 8, marginBottom: 8, backgroundColor: '#fff' },
   chipOn: { backgroundColor: colors.brand, borderColor: colors.brand },
-  chipText: { color: colors.text, fontWeight: '600' },
-  banner: { backgroundColor: colors.warnSoft, borderRadius: 10, padding: 10, marginBottom: 12 },
+  chipText: { color: colors.text, fontWeight: '600', fontSize: 14 },
+  banner: { backgroundColor: colors.accentSoft, borderRadius: 12, padding: 12, marginBottom: 14 },
   bannerText: { color: colors.warn, fontSize: 13, fontWeight: '600' },
 });

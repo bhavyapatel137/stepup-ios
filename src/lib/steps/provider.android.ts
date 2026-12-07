@@ -160,7 +160,7 @@ export const provider: StepProvider = {
       // Calorie permission not granted: the app falls back to its own estimate.
     }
 
-    return { date: dateKey(start), total, manual, suspicious, source: 'Health Connect', activeKcal };
+    return { date: dateKey(start), total, manual, suspicious, source: 'Health Connect', activeKcal, samples };
   },
 
   openSettings() {

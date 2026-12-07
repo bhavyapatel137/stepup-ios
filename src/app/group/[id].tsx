@@ -106,7 +106,7 @@ export default function GroupScreen() {
             <Text style={s.code} onPress={copyCode}>
               {g.code}
             </Text>
-            <Muted>{copied ? 'Copied ✓' : 'Tap the code to copy. Friends open StepUp → Challenges → Join with code.'}</Muted>
+            <Muted>{copied ? 'Copied ✓' : 'Tap the code to copy. Friends open Streakr → Challenges → Join with code.'}</Muted>
             <Button label="Share invite" onPress={share} />
           </Card>
 
@@ -167,7 +167,7 @@ const s = StyleSheet.create({
   lMe: { backgroundColor: colors.brandSoft },
   lRank: { width: 34, fontSize: 20, fontWeight: '800', color: colors.muted, textAlign: 'center' },
   lName: { fontSize: 15, fontWeight: '700', color: colors.text },
-  barTrack: { height: 6, backgroundColor: '#EEF2F6', borderRadius: 999, marginVertical: 4, overflow: 'hidden' },
+  barTrack: { height: 6, backgroundColor: '#FFF7ED', borderRadius: 999, marginVertical: 4, overflow: 'hidden' },
   barFill: { height: 6, backgroundColor: colors.brand, borderRadius: 999 },
   days: { alignItems: 'center', marginLeft: 8, minWidth: 48 },
   daysVal: { fontSize: 18, fontWeight: '800', color: colors.text },

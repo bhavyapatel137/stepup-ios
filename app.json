@@ -1,9 +1,9 @@
 {
   "expo": {
-    "name": "StepUp",
+    "name": "Streakr",
     "slug": "stepup",
     "scheme": "stepup",
-    "version": "0.2.0",
+    "version": "0.4.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -17,7 +17,7 @@
     "android": {
       "package": "com.example.stepup",
       "adaptiveIcon": {
-        "backgroundColor": "#0E9F6E",
+        "backgroundColor": "#EA580C",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -30,24 +30,29 @@
         "android.permission.health.READ_HEART_RATE",
         "android.permission.health.READ_RESTING_HEART_RATE",
         "android.permission.health.READ_OXYGEN_SATURATION",
-        "android.permission.health.READ_SLEEP"
+        "android.permission.health.READ_SLEEP",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION"
       ]
     },
     "web": {
       "favicon": "./assets/favicon.png",
       "output": "single",
       "bundler": "metro",
-      "name": "StepUp",
-      "shortName": "StepUp",
-      "themeColor": "#0E9F6E",
-      "backgroundColor": "#F6F7F9"
+      "name": "Streakr",
+      "shortName": "Streakr",
+      "themeColor": "#EA580C",
+      "backgroundColor": "#FFFAF5"
     },
     "plugins": [
       "expo-router",
       [
         "expo-sensors",
         {
-          "motionPermission": "StepUp uses motion data to count your steps live while the app is open."
+          "motionPermission": "Streakr uses motion data to count your steps live while the app is open."
         }
       ],
       [
@@ -62,7 +67,7 @@
       [
         "@kingstinct/react-native-healthkit",
         {
-          "NSHealthShareUsageDescription": "StepUp reads your step count from Apple Health to verify your daily step challenges.",
+          "NSHealthShareUsageDescription": "Streakr reads your step count from Apple Health to verify your daily step challenges.",
           "NSHealthUpdateUsageDescription": false,
           "background": false
         }
@@ -71,8 +76,26 @@
         "expo-notifications",
         {
           "icon": "./assets/android-icon-monochrome.png",
-          "color": "#0E9F6E",
+          "color": "#EA580C",
           "enableRemoteNotifications": false
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Streakr uses your location to record walk and run routes and to check your steps come from real movement.",
+          "locationAlwaysAndWhenInUsePermission": "With the Movement check on, Streakr uses low-power location in the background to confirm your steps come from real walking (not a vehicle or a shaken phone). Location stays on your phone.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true,
+          "isIosBackgroundLocationEnabled": true
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/android-icon-monochrome.png",
+          "imageWidth": 140,
+          "backgroundColor": "#EA580C"
         }
       ]
     ],

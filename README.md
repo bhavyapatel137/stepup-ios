@@ -1,9 +1,12 @@
-> **This repo is the iPhone copy of StepUp** (from `jainil2205/stepup`, which is left unchanged).
-> The only changes are in `app.json` (iPhone bundle ID, server push off, in-app updates off) and the new free build in
-> `.github/workflows/build-iphone.yml`. How to install: **[INSTALL-IPHONE.md](INSTALL-IPHONE.md)**.
-> To make a new iPhone build: **Actions → Build iPhone app → Run workflow**.
+> **This repo is Bhavya's own copy of Jainil's app** (`jainil2205/stepup`, now Streakr), copied with Jainil's OK on 7 Dec 2026
+> so Bhavya can test and change it independently. Jainil's repo is left unchanged.
+> - **Android:** "Streakr Test" installs next to Jainil's app and updates itself. Setup and install: **[INSTALL-ANDROID-TEST.md](INSTALL-ANDROID-TEST.md)**.
+>   Its own settings (name, package, server, Expo project) are in `variants/android-test.json`, applied on the build machine only,
+>   so `app.json` stays like Jainil's and his later changes merge easily.
+> - **iPhone:** free sideload build, see **[INSTALL-IPHONE.md](INSTALL-IPHONE.md)**. Actions → Build iPhone app → Run workflow.
+>   Copy changes in `app.json`: iPhone bundle ID, server push off, in-app updates off on iPhone.
 
-# StepUp — step challenge app (Android + iPhone)
+# Streakr — step challenge app (Android + iPhone)
 
 First working version of a BetFit-style step app, built on the Project Run model:
 stake on yourself, hit your daily step goal, get your stake back plus points, swap points for gift cards.
@@ -38,6 +41,11 @@ Steps reach Health Connect from Google Fit / Fitbit / Samsung Health / the phone
 - **Group challenges** (Challenges tab): create a group (name, daily goal, 3–30 days), share a 6-letter
   invite code, live leaderboard ranked by goal days then total steps. Free, no money. Phone app uploads
   verified steps to the server; web users' steps arrive via the Shortcut.
+- **Run** (run rooms): create a room with a start time (4 a.m.–9 p.m., 15-minute steps), distance (2/3/4/5/10 km),
+  days (Mon–Fri, every day, Sat–Sun) and length (1/2/4 weeks); each runner picks their own deposit per run (Free–₹1,000, test mode)
+  or joins free. 6-letter invite code, next-run countdown, runners list, run calendar. During the 60-minute run window,
+  "Start run" opens a GPS run on the Workout screen. Nobody sees anyone else's deposit; a missed run's deposit is kept by the
+  company and never reaches other runners. Room runs are not settled yet (no deposit is kept until that is built).
 - **Profile**: name (shown on leaderboards), daily step and calorie goals, height/weight, daily reminder
   (phone app), account code (copy / move to a new phone), step-source access, stake summary.
 

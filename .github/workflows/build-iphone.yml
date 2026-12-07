@@ -11,7 +11,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths-ignore: ['**.md']
+    # Android test app files don't change the iPhone app, so they don't cost Mac minutes.
+    paths-ignore: ['**.md', 'variants/**', 'signing/**', 'scripts/android-test-config.mjs', 'public/app-version-test.json', '.github/workflows/android-test.yml']
 
 permissions:
   contents: write   # needed to publish the .ipa as a Release
@@ -45,6 +46,17 @@ jobs:
       - name: Install packages
         run: npm ci --legacy-peer-deps
 
+      - name: Use your own server (from variants/android-test.json) when it is set
+        run: |
+          node -e "
+            const fs = require('fs'); const v = require('./variants/android-test.json');
+            if (!v.apiUrl) { console.log('No own server yet: using the one in app.json'); process.exit(0); }
+            const j = JSON.parse(fs.readFileSync('app.json', 'utf8')); j.expo.extra.apiUrl = v.apiUrl;
+            fs.writeFileSync('app.json', JSON.stringify(j, null, 2)); console.log('Server: ' + v.apiUrl);
+          "
+          # The Xcode project is named after the app (e.g. Streakr), so find it instead of hard-coding it.
+          echo "APP_NAME=$(node -p "require('./app.json').expo.name.replace(/[^A-Za-z0-9]/g, '')")" >> "$GITHUB_ENV"
+
       - name: Generate the iPhone project
         run: npx expo prebuild --platform ios --clean --no-install
         env:
@@ -57,8 +69,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -workspace ios/StepUp.xcworkspace \
-            -scheme StepUp \
+            -workspace "ios/${APP_NAME}.xcworkspace" \
+            -scheme "${APP_NAME}" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -79,11 +91,11 @@ jobs:
 
       - name: Package StepUp.ipa
         run: |
-          APP=build/Build/Products/Release-iphoneos/StepUp.app
+          APP="build/Build/Products/Release-iphoneos/${APP_NAME}.app"
           test -d "$APP"
           # Embed the Apple Health permission in a placeholder signature, so the
           # signing tool on your PC keeps it when it signs with your Apple ID.
-          codesign --force --sign - --entitlements ios/StepUp/StepUp.entitlements "$APP"
+          codesign --force --sign - --entitlements "ios/${APP_NAME}/${APP_NAME}.entitlements" "$APP"
           codesign -d --entitlements - "$APP"
           mkdir -p out/Payload
           cp -R "$APP" out/Payload/

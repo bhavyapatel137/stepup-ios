@@ -47,7 +47,7 @@ export function getAccountCode(): Promise<string> {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
-      if (!res.ok) throw new Error('Could not reach the StepUp server. Check your internet connection.');
+      if (!res.ok) throw new Error('Could not reach the Streakr server. Check your internet connection.');
       const { token } = (await res.json()) as { token: string };
       await writeCode(token);
       return token;
@@ -67,7 +67,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Calls the StepUp API with this device's account code. Adds the local date as `today`. */
+/** Calls the Streakr API with this device's account code. Adds the local date as `today`. */
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}, retried = false): Promise<T> {
   const code = await getAccountCode();
   const sep = path.includes('?') ? '&' : '?';
@@ -81,7 +81,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     // The server no longer knows this code (e.g. its database was reset): start a fresh account once.
     if ((await readCode()) === code) await writeCode(null);
     if (!retried) return api<T>(path, init, true);
-    throw new ApiError('Could not sign in to the StepUp server. Please try again.', 401);
+    throw new ApiError('Could not sign in to the Streakr server. Please try again.', 401);
   }
   if (!res.ok) throw new ApiError(data.error ?? 'Something went wrong. Please try again.', res.status);
   return data;

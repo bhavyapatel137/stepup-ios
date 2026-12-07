@@ -16,13 +16,14 @@ import {
   WEEK_BONUS,
   type DayStatus,
 } from '@/lib/rules';
+import { isMovementCheckOn, movementSupported } from '@/lib/movement';
 import { useStore } from '@/lib/store';
 
 const statusStyle: Record<DayStatus, { bg: string; fg: string; label: string }> = {
-  pending: { bg: '#F2F4F7', fg: colors.muted, label: '·' },
+  pending: { bg: '#FFF7ED', fg: colors.muted, label: '·' },
   met: { bg: colors.brand, fg: '#fff', label: '✓' },
-  missed: { bg: '#FEE4E2', fg: colors.danger, label: '✕' },
-  sick: { bg: colors.warnSoft, fg: colors.warn, label: 'S' },
+  missed: { bg: '#FEE2E2', fg: colors.danger, label: '✕' },
+  sick: { bg: colors.accentSoft, fg: colors.warn, label: 'S' },
 };
 
 export default function Challenges() {
@@ -32,7 +33,10 @@ export default function Challenges() {
   const [stake, setStake] = useState<number>(0);
   const today = dateKey(new Date());
 
-  const start = () => {
+  const start = async () => {
+    if (stake > 0 && movementSupported && !(await isMovementCheckOn())) {
+      return notify('Staked challenges need the Movement check. Turn it on in Profile → Movement check, then start again.');
+    }
     const msg =
       stake > 0
         ? `₹${stake} per day for ${days} days (₹${stake * days} total). Miss a day and that day's stake is forfeited. Test mode: no real money.`

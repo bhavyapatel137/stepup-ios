@@ -5,7 +5,7 @@ import { after, before, test } from 'node:test';
 // Set PG_TEST_URL to run these tests against a real Postgres; otherwise in-memory storage.
 if (process.env.PG_TEST_URL) process.env.DATABASE_URL = process.env.PG_TEST_URL;
 else delete process.env.DATABASE_URL;
-const { app, store, toSteps, validDate, firstNumber, todayIn } = await import('./index.mjs');
+const { app, store, toSteps, validDate, firstNumber, stepsNumber, todayIn } = await import('./index.mjs');
 
 let base;
 let server;
@@ -69,9 +69,23 @@ test('easy sync link: steps in the URL, units and commas tolerated, today by def
   const d = await read(todayIn());
   assert.deepEqual([d.total, d.activeKcal], [8001, 321]);
 
-  assert.equal((await fetch(`${base}/api/quick/${token}?steps=`)).status, 400);
-  assert.equal((await fetch(`${base}/api/quick/${'b'.repeat(32)}?steps=10`)).status, 401);
-  assert.equal((await fetch(`${base}/api/quick/not-a-code?steps=10`)).status, 401);
+  // Errors come back as 200 with plain words, so Shortcuts shows them instead of a vague error.
+  const say = async (url) => {
+    const res = await fetch(`${base}${url}`);
+    assert.equal(res.status, 200);
+    return res.text();
+  };
+  assert.match(await say(`/api/quick/${token}?steps=`), /no step number.*Statistics Result/);
+  assert.match(await say(`/api/quick/${token}?steps=Statistics%20Result`), /words "Statistics Result"/);
+  assert.match(await say(`/api/quick/${'b'.repeat(32)}?steps=10`), /old or unknown account/);
+  assert.match(await say(`/api/quick/not-a-code?steps=10`), /not complete/);
+
+  // Common Shortcut mistakes still save the right number.
+  assert.match(await say(`/api/quick/${token}?steps=1.234`), /1,234 steps saved/);
+  assert.match(await say(`/api/quick/${token}/4321`), /4,321 steps saved/);
+  assert.match(await say(`/api/quick/${token}?steps5555`), /5,555 steps saved/);
+  assert.match(await say(`/api/quick/%20${token.toUpperCase()}%20?steps=6000`), /6,000 steps saved/);
+  assert.equal((await read(todayIn())).total, 6000);
 });
 
 test('number parsing for Shortcut values', () => {
@@ -79,6 +93,10 @@ test('number parsing for Shortcut values', () => {
   assert.equal(firstNumber('12 345'), 12345);
   assert.equal(firstNumber('312.6 kcal'), 312.6);
   assert.ok(Number.isNaN(firstNumber('none')));
+  assert.equal(stepsNumber('1.234'), 1234);
+  assert.equal(stepsNumber('12.345.678'), 12345678);
+  assert.equal(stepsNumber('8001.0'), 8001);
+  assert.equal(stepsNumber('7,654 steps'), 7654);
   assert.match(todayIn('Asia/Kolkata', new Date('2026-11-30T20:00:00Z')), /^2026-12-01$/);
 });
 

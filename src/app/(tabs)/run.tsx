@@ -1,0 +1,311 @@
+// Run tab: your run rooms, create a room (time, distance, days, deposit), join one with a code.
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Button, Card, Chip, colors, confirm, Muted, TestModeBanner, Title } from '@/components/ui';
+import { ApiError, getMe, setMyName } from '@/lib/account';
+import { createRoom, joinRoom, listRooms, type RoomSummary } from '@/lib/rooms';
+import { addDays, dateKey } from '@/lib/rules';
+import {
+  countdown,
+  DEFAULT_START_MIN,
+  depositLabel,
+  formatTime,
+  maxPoints,
+  QUICK_TIMES,
+  RUN_DEPOSITS,
+  RUN_DISTANCES_KM,
+  RUN_SCHEDULES,
+  RUN_WEEKS,
+  runCount,
+  runStart,
+  scheduleLabel,
+  START_STEP_MIN,
+  START_WINDOW_MIN,
+  stepTime,
+  type RunSchedule,
+} from '@/lib/runRooms';
+
+export default function RunRooms() {
+  const [name, setName] = useState<string | null>(null);
+  const [nameInput, setNameInput] = useState('');
+  const [rooms, setRooms] = useState<RoomSummary[] | null>(null);
+  const [mode, setMode] = useState<'none' | 'create' | 'join'>('none');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // create form
+  const [startMin, setStartMin] = useState(DEFAULT_START_MIN);
+  const [km, setKm] = useState<number>(5);
+  const [schedule, setSchedule] = useState<RunSchedule>('weekdays');
+  const [weeks, setWeeks] = useState<number>(1);
+  const [startOffset, setStartOffset] = useState<0 | 1>(1);
+  const [deposit, setDeposit] = useState<number>(0);
+  const [roomName, setRoomName] = useState('');
+  // join form
+  const [code, setCode] = useState('');
+  const [joinDeposit, setJoinDeposit] = useState<number>(0);
+
+  const today = dateKey(new Date());
+  const startDate = addDays(today, startOffset);
+  const runs = useMemo(() => runCount(schedule, weeks, startDate), [schedule, weeks, startDate]);
+  const autoName = `${formatTime(startMin)} · ${km}K`;
+  // A room starting today whose run window has already closed would miss its first run.
+  const todayTooLate = startOffset === 0 && runStart(today, startMin).getTime() + START_WINDOW_MIN * 60000 < Date.now();
+
+  const load = useCallback(async () => {
+    try {
+      const [me, list] = await Promise.all([getMe(), listRooms()]);
+      setName(me.name);
+      setRooms(list);
+      setError(null);
+    } catch (e) {
+      // An older server without run rooms answers 404.
+      setError(
+        e instanceof ApiError && e.status === 404
+          ? "Run rooms aren't switched on for this server yet. Update the app and server."
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
+      setRooms((r) => r ?? []);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
+
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const open = (id: string) => router.push({ pathname: '/room/[id]', params: { id } });
+
+  const create = () => {
+    const total = deposit * runs;
+    const money =
+      deposit > 0
+        ? `Your deposit: ${depositLabel(deposit)} per run (${depositLabel(total)} over ${runs} runs). Finish a run and you get that run's deposit back. Miss it and that run's deposit is kept. Test mode: no real money moves.`
+        : 'You join free, with no deposit.';
+    confirm(
+      'Create run room?',
+      `${formatTime(startMin)}, ${km} km, ${scheduleLabel(schedule)}, ${weeks} ${weeks === 1 ? 'week' : 'weeks'} (${runs} runs).\n\n${money}\n\nUp to ${maxPoints(runs, weeks)} points, the same with or without a deposit.`,
+      'Create',
+      () =>
+        run(async () => {
+          const r = await createRoom({ name: roomName.trim() || autoName, startMin, distanceKm: km, schedule, weeks, startDate, deposit });
+          setMode('none');
+          setRoomName('');
+          await load();
+          open(r.id);
+        }),
+    );
+  };
+
+  const join = () =>
+    run(async () => {
+      const r = await joinRoom(code, joinDeposit);
+      setMode('none');
+      setCode('');
+      await load();
+      open(r.id);
+    });
+
+  return (
+    <ScrollView style={{ backgroundColor: colors.bg }} contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
+      <TestModeBanner />
+      <Card>
+        <Title>🏃 Run rooms</Title>
+        <Muted>
+          Pick a time and a distance, invite friends with a code, and run together. Add a deposit if you want extra motivation, or join free.
+        </Muted>
+
+        {rooms === null && <ActivityIndicator style={{ marginTop: 12 }} color={colors.brand} />}
+
+        {rooms !== null && !name && (
+          <View style={{ marginTop: 12 }}>
+            <Text style={s.label}>Your name in rooms</Text>
+            <TextInput style={s.input} value={nameInput} onChangeText={setNameInput} placeholder="e.g. Bhavya" maxLength={30} />
+            <Button
+              label="Save name"
+              disabled={busy || nameInput.trim().length < 2}
+              onPress={() => run(async () => setName((await setMyName(nameInput.trim())).name))}
+            />
+          </View>
+        )}
+
+        {rooms?.map((r) => (
+          <Pressable key={r.id} style={s.row} onPress={() => open(r.id)} accessibilityRole="button">
+            <View style={s.timeBadge}>
+              <Text style={s.timeBadgeText}>{formatTime(r.startMin).replace(' ', '\n')}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={s.rName}>{r.name}</Text>
+              <Muted>
+                {r.distanceKm} km · {scheduleLabel(r.schedule)} · {r.memberCount} {r.memberCount === 1 ? 'runner' : 'runners'}
+              </Muted>
+              <Muted>
+                {r.status === 'finished'
+                  ? 'Finished'
+                  : r.status === 'upcoming'
+                    ? `Starts ${countdown(runStart(r.startDate, r.startMin), new Date())}`
+                    : 'Running now'}
+                {r.myDeposit ? ` · your deposit ${depositLabel(r.myDeposit)}/run` : ' · free'}
+              </Muted>
+            </View>
+            <Text style={s.chev}>›</Text>
+          </Pressable>
+        ))}
+        {rooms !== null && rooms.length === 0 && !!name && mode === 'none' && (
+          <Muted>{'\n'}No rooms yet. Create one for your morning run, or join a friend's.</Muted>
+        )}
+
+        {rooms !== null && !!name && mode === 'none' && (
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 8 }}>
+            <View style={{ flex: 1 }}>
+              <Button label="+ Create room" onPress={() => setMode('create')} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Button kind="secondary" label="Join with code" onPress={() => setMode('join')} />
+            </View>
+          </View>
+        )}
+        {error && <Text style={s.error}>{error}</Text>}
+      </Card>
+
+      {mode === 'create' && (
+        <Card>
+          <Title>Create a run room</Title>
+
+          <Text style={s.label}>1. Start time</Text>
+          <View style={s.stepper}>
+            <Pressable style={s.stepBtn} onPress={() => setStartMin((m) => stepTime(m, -START_STEP_MIN))} accessibilityLabel="15 minutes earlier">
+              <Text style={s.stepBtnText}>−</Text>
+            </Pressable>
+            <Text style={s.bigTime}>{formatTime(startMin)}</Text>
+            <Pressable style={s.stepBtn} onPress={() => setStartMin((m) => stepTime(m, START_STEP_MIN))} accessibilityLabel="15 minutes later">
+              <Text style={s.stepBtnText}>+</Text>
+            </Pressable>
+          </View>
+          <View style={s.wrap}>
+            {QUICK_TIMES.map((t) => (
+              <Chip key={t} label={formatTime(t)} selected={startMin === t} onPress={() => setStartMin(t)} />
+            ))}
+          </View>
+          <Muted>
+            Start your run any time from {formatTime(startMin)} to {formatTime(startMin + START_WINDOW_MIN)}.
+          </Muted>
+
+          <Text style={s.label}>2. Distance</Text>
+          <View style={s.wrap}>
+            {RUN_DISTANCES_KM.map((d) => (
+              <Chip key={d} label={`${d} km`} selected={km === d} onPress={() => setKm(d)} />
+            ))}
+          </View>
+
+          <Text style={s.label}>3. Days</Text>
+          <View style={s.wrap}>
+            {RUN_SCHEDULES.map((o) => (
+              <Chip key={o.id} label={o.label} selected={schedule === o.id} onPress={() => setSchedule(o.id)} />
+            ))}
+          </View>
+          <View style={s.wrap}>
+            {RUN_WEEKS.map((w) => (
+              <Chip key={w} label={`${w} ${w === 1 ? 'week' : 'weeks'}`} selected={weeks === w} onPress={() => setWeeks(w)} />
+            ))}
+          </View>
+          <View style={s.wrap}>
+            <Chip label="Start today" selected={startOffset === 0} onPress={() => setStartOffset(0)} />
+            <Chip label="Start tomorrow" selected={startOffset === 1} onPress={() => setStartOffset(1)} />
+          </View>
+          {todayTooLate && <Text style={s.warn}>Today's {formatTime(startMin)} run has already passed, so it counts as missed. Start tomorrow instead?</Text>}
+
+          <Text style={s.label}>4. Your deposit per run (optional)</Text>
+          <View style={s.wrap}>
+            {RUN_DEPOSITS.map((v) => (
+              <Chip key={v} label={depositLabel(v)} selected={deposit === v} onPress={() => setDeposit(v)} />
+            ))}
+          </View>
+          <Muted>
+            Finish a run: that run's deposit comes back to you, plus points. Miss it: that run's deposit is kept by Streakr, never given to
+            other runners. Free runners earn exactly the same points.
+          </Muted>
+
+          <Text style={s.label}>Room name (optional)</Text>
+          <TextInput style={s.input} value={roomName} onChangeText={setRoomName} placeholder={autoName} maxLength={30} />
+
+          <View style={s.summary}>
+            <Text style={s.summaryText}>
+              {runs} runs · {km * runs} km in total · up to {maxPoints(runs, weeks)} points
+            </Text>
+            <Text style={s.summaryText}>
+              {deposit > 0 ? `Your commitment: ${depositLabel(deposit * runs)} (test mode)` : 'Free: no deposit'}
+            </Text>
+          </View>
+
+          <Button label={busy ? 'Creating…' : 'Create room & get invite code'} disabled={busy || todayTooLate} onPress={create} />
+          <Button kind="secondary" label="Cancel" onPress={() => setMode('none')} />
+        </Card>
+      )}
+
+      {mode === 'join' && (
+        <Card>
+          <Title>Join a run room</Title>
+          <Text style={s.label}>Invite code</Text>
+          <TextInput
+            style={[s.input, s.codeInput]}
+            value={code}
+            onChangeText={(t) => setCode(t.toUpperCase())}
+            placeholder="ABC123"
+            autoCapitalize="characters"
+            maxLength={8}
+          />
+          <Text style={s.label}>Your deposit per run (optional)</Text>
+          <View style={s.wrap}>
+            {RUN_DEPOSITS.map((v) => (
+              <Chip key={v} label={depositLabel(v)} selected={joinDeposit === v} onPress={() => setJoinDeposit(v)} />
+            ))}
+          </View>
+          <Muted>Your deposit is yours alone: nobody else in the room sees it. You can change it until the room starts.</Muted>
+          <Button
+            label={busy ? 'Joining…' : 'Join room'}
+            disabled={busy || code.replace(/[^A-Z0-9]/gi, '').length !== 6}
+            onPress={join}
+          />
+          <Button kind="secondary" label="Cancel" onPress={() => setMode('none')} />
+        </Card>
+      )}
+    </ScrollView>
+  );
+}
+
+const s = StyleSheet.create({
+  label: { fontSize: 14, fontWeight: '700', color: colors.text, marginTop: 14, marginBottom: 6 },
+  input: { borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 10, fontSize: 16, color: colors.text },
+  codeInput: { fontSize: 22, letterSpacing: 4, fontWeight: '700', textAlign: 'center' },
+  wrap: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: colors.border },
+  timeBadge: { width: 58, height: 58, borderRadius: 14, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
+  timeBadgeText: { color: colors.brand, fontWeight: '800', fontSize: 13, textAlign: 'center' },
+  rName: { fontSize: 16, fontWeight: '700', color: colors.text },
+  chev: { fontSize: 24, color: colors.muted },
+  stepper: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 18, marginVertical: 6 },
+  stepBtn: { width: 48, height: 48, borderRadius: 24, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
+  stepBtnText: { fontSize: 26, fontWeight: '800', color: colors.brand },
+  bigTime: { fontSize: 34, fontWeight: '800', color: colors.text, minWidth: 150, textAlign: 'center' },
+  summary: { backgroundColor: colors.bg, borderRadius: 12, padding: 12, marginTop: 14 },
+  summaryText: { fontSize: 14, fontWeight: '600', color: colors.text, lineHeight: 21 },
+  warn: { color: colors.warn, marginTop: 6, fontWeight: '600' },
+  error: { color: colors.danger, marginTop: 10 },
+});

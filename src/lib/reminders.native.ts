@@ -16,7 +16,7 @@ Notifications.setNotificationHandler({
 const MESSAGES = [
   'Time for a walk 👟 How close are you to today’s goal?',
   'A 15-minute walk is about 1,500 steps. Go get them!',
-  'Your streak is waiting. Open StepUp and check your steps.',
+  'Your streak is waiting. Open Streakr and check your steps.',
 ];
 
 /** Schedules one reminder a day at `hour`:00. Returns false if notifications are not allowed. */
@@ -34,7 +34,7 @@ export async function scheduleDailyReminder(hour: number, stepGoal: number): Pro
   await Notifications.cancelAllScheduledNotificationsAsync();
   await Notifications.scheduleNotificationAsync({
     content: {
-      title: 'StepUp',
+      title: 'Streakr',
       body: `${MESSAGES[hour % MESSAGES.length]} Goal: ${stepGoal.toLocaleString('en-IN')} steps.`,
     },
     trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, hour, minute: 0, channelId: 'reminders' },

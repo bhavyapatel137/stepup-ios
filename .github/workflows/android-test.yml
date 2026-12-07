@@ -1,0 +1,161 @@
+# Builds and updates Bhavya's own Android app, "Streakr Test" (a copy of Jainil's Streakr that installs
+# next to it, with its own server, accounts and updates).
+#
+# Every push to main: sends the new screens to phones as an over-the-air update (EAS Update).
+#   The app shows "A new version is ready → Restart", the same as Jainil's app.
+# Every change is typechecked and tested first; if a check fails, nothing is sent to phones.
+# A new install file (APK) is built only the first time, or when you tick "Build a new APK" on
+#   Actions → Android test app → Run workflow (needed after adding phone permissions or native parts).
+#   The app then shows "New version available → Download".
+#
+# Needs two repo secrets, EXPO_TOKEN (from your free expo.dev account) and ANDROID_KEYSTORE_PASSWORD
+# (any long password you make up; it protects the app's signing key), plus the server URL in
+# variants/android-test.json. See INSTALL-ANDROID-TEST.md.
+name: Android test app
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      apk:
+        description: Build a new APK (only needed for new phone permissions or native parts)
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', '.github/workflows/build-iphone.yml']
+
+permissions:
+  contents: write # saves the Expo project id and the new APK link back to the repo
+
+concurrency:
+  group: android-test
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  ship:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      KEY_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      EAS_NO_VCS: 1 # build from the folder as it is here, including the test-app app.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check setup
+        id: setup
+        run: |
+          if [ -z "$EXPO_TOKEN" ] || [ -z "$KEY_PW" ]; then
+            echo "::warning::The EXPO_TOKEN and ANDROID_KEYSTORE_PASSWORD secrets are not both set yet, so nothing was built. See INSTALL-ANDROID-TEST.md step A."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          elif ! node scripts/android-test-config.mjs check; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: expo/expo-github-action@v8
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install packages
+        if: steps.setup.outputs.ready == 'true'
+        run: npm ci
+
+      - name: Make app.json the Streakr Test app
+        if: steps.setup.outputs.ready == 'true'
+        run: node scripts/android-test-config.mjs apply
+
+      # The app's signing key. Made once, then reused so new APKs install over the old one.
+      # The key file is encrypted with the ANDROID_KEYSTORE_PASSWORD secret, which never enters the repo.
+      - name: Signing key
+        id: key
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          KS=signing/android-test.keystore
+          if [ ! -f "$KS" ]; then
+            mkdir -p signing
+            keytool -genkeypair -storetype PKCS12 -keystore "$KS" -alias stepuptest -keyalg RSA -keysize 2048 \
+              -validity 10000 -storepass "$KEY_PW" -keypass "$KEY_PW" -dname "CN=Streakr Test, O=Project Run, C=IN"
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+          keytool -list -keystore "$KS" -storepass "$KEY_PW" > /dev/null # fails if the password secret changed
+          node -e "
+            const pw = process.env.KEY_PW;
+            require('fs').writeFileSync('credentials.json', JSON.stringify({ android: { keystore: {
+              keystorePath: 'signing/android-test.keystore', keystorePassword: pw, keyAlias: 'stepuptest', keyPassword: pw } } }));
+          "
+
+      - name: First run only - create the Expo project
+        id: init
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          if [ -n "$(node -p "require('./variants/android-test.json').projectId")" ]; then
+            echo "first=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          eas init --non-interactive --force
+          node scripts/android-test-config.mjs save-id
+          node scripts/android-test-config.mjs apply
+          echo "first=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build the APK
+        id: apk
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          HAVE_APK=$(node -p "Boolean(require('./public/app-version-test.json').android?.apkUrl)")
+          if [ "$HAVE_APK" = "true" ] && [ "${{ inputs.apk }}" != "true" ]; then
+            echo "No new APK needed; phones get this change as an over-the-air update."; exit 0
+          fi
+          eas build --platform android --profile android-test --non-interactive --wait --json > build.json
+          URL=$(node -p "JSON.parse(require('fs').readFileSync('build.json','utf8'))[0].artifacts.buildUrl")
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "### Streakr Test APK: $URL" >> "$GITHUB_STEP_SUMMARY"
+          node -e "
+            const fs=require('fs');
+            const v=require('./variants/android-test.json');
+            const f='public/app-version-test.json';
+            const j=JSON.parse(fs.readFileSync(f,'utf8'));
+            j.android={version:v.version, apkUrl:process.argv[1], notes:j.android?.notes||''};
+            fs.writeFileSync(f, JSON.stringify(j,null,2)+'\n');
+          " "$URL"
+
+      - name: Remove the signing password file
+        if: always()
+        run: rm -f credentials.json
+
+      - name: Send the update to phones
+        if: steps.setup.outputs.ready == 'true'
+        run: eas update --channel android-test --platform android --non-interactive --message "$(git log -1 --pretty=%s | cut -c1-200)"
+
+      - name: Save project id and APK link to the repo
+        if: steps.setup.outputs.ready == 'true' && (steps.init.outputs.first == 'true' || steps.key.outputs.new == 'true' || steps.apk.outputs.url != '')
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git add variants/android-test.json public/app-version-test.json signing/android-test.keystore
+          git commit -m "Streakr Test: save Expo project and APK link [skip ci]" || exit 0
+          git push

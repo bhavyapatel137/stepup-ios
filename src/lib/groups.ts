@@ -34,5 +34,5 @@ export function statusLine(g: Pick<GroupSummary, 'status' | 'dayNumber' | 'days'
 }
 
 export const inviteMessage = (g: Pick<GroupSummary, 'name' | 'code' | 'goalSteps' | 'days'>, appLink: string) =>
-  `Join my StepUp group "${g.name}" 👟 ${g.goalSteps.toLocaleString('en-IN')} steps a day for ${g.days} days.\n` +
+  `Join my Streakr group "${g.name}" 👟 ${g.goalSteps.toLocaleString('en-IN')} steps a day for ${g.days} days.\n` +
   `Invite code: ${g.code}\nApp: ${appLink}`;

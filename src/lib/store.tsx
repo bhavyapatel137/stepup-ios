@@ -10,7 +10,10 @@ import {
   daysToSettle,
   DEFAULT_PROFILE,
   earnsWeekBonus,
+  estimateDistanceKm,
+  GPS_WORKOUTS,
   newChallenge,
+  STATIONARY_WORKOUTS,
   parseKey,
   REWARDS,
   settleDay,
@@ -24,6 +27,8 @@ import {
   type WorkoutType,
   workoutKcal,
 } from './rules.ts';
+import { checkDay, simplify, trackStats, workoutVerdict, type GpsPoint } from './gps';
+import { loadPoints } from './movement';
 import { provider } from './steps/provider';
 
 export type ActiveWorkout = {
@@ -86,7 +91,7 @@ type Ctx = {
   pauseWorkout(): void;
   resumeWorkout(): void;
   /** Saves the workout. liveSteps is used when the health store can't give a figure. */
-  finishWorkout(liveSteps: number): Promise<Workout | null>;
+  finishWorkout(liveSteps: number, route?: GpsPoint[]): Promise<Workout | null>;
   discardWorkout(): void;
   deleteWorkout(id: string): void;
 };
@@ -115,7 +120,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (loaded) AsyncStorage.setItem(KEY, JSON.stringify(state)).catch(() => {});
   }, [state, loaded]);
 
-  const fetchDay = useCallback((date: Date) => provider.getDay(date), []);
+  /** A day's steps from the health store, with the GPS movement check applied when location data exists. */
+  const fetchDay = useCallback(async (date: Date): Promise<DaySteps> => {
+    const day = await provider.getDay(date);
+    if (!day.samples?.length) return day;
+    const points = await loadPoints(day.date).catch(() => [] as GpsPoint[]);
+    if (!points.length) return day;
+    const exempt = stateRef.current.workouts
+      .filter((w) => STATIONARY_WORKOUTS.includes(w.type))
+      .map((w) => ({ start: Date.parse(w.start), end: Date.parse(w.end) }));
+    const strideM = estimateDistanceKm(1000, stateRef.current.profile);
+    const gps = checkDay(day.samples, points, day.total, strideM, exempt);
+    return { ...day, gps, gpsExcluded: gps.excluded };
+  }, []);
 
   const settlePastDays = useCallback(async () => {
     const today = dateKey(new Date());
@@ -123,7 +140,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     for (const c of stateRef.current.challenges) {
       for (const d of daysToSettle(c, today)) {
         try {
-          const day = await provider.getDay(parseKey(d));
+          const day = await fetchDay(parseKey(d));
           results.push({ cid: c.id, date: d, verified: verifiedSteps(day) });
         } catch {
           // No data access yet: leave the day pending and try again later.
@@ -189,7 +206,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return { ...s, activeWorkout: { ...w, pausedAt: null, pausedSec: w.pausedSec + extra } };
         });
       },
-      async finishWorkout(liveSteps) {
+      async finishWorkout(liveSteps, route) {
         const w = stateRef.current.activeWorkout;
         if (!w) return null;
         const end = w.pausedAt ? new Date(w.pausedAt) : new Date();
@@ -211,6 +228,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           steps,
           kcal: workoutKcal(w.type, activeSec, stateRef.current.profile.weightKg),
         };
+        if (route && GPS_WORKOUTS.includes(w.type)) {
+          const stats = trackStats(route);
+          workout.distanceM = Math.round(stats.distanceM);
+          workout.avgKmh = +stats.avgKmh.toFixed(1);
+          workout.maxKmh = +stats.maxKmh.toFixed(1);
+          workout.verdict = workoutVerdict(w.type, steps, stats, route.length);
+          workout.route = simplify(route.filter((p) => (p.acc ?? 0) <= 50)).map((p) => [+p.lat.toFixed(5), +p.lon.toFixed(5)]);
+        }
         setState((s) => ({ ...s, activeWorkout: null, workouts: [workout, ...s.workouts].slice(0, 200) }));
         return workout;
       },

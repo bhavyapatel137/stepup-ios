@@ -1,6 +1,6 @@
-# StepUp on iPhone, free (no App Store)
+# Streakr on iPhone, free (no App Store)
 
-This is the **same StepUp app** as on Android, built for iPhone. It's installed with your own free Apple ID instead of the App Store.
+This is the **same Streakr app** as on Android, built for iPhone. It's installed with your own free Apple ID instead of the App Store.
 
 **You need:** an iPhone, its USB cable, a Windows laptop, and an Apple ID. A spare Apple ID is safest, but your normal one works.
 
@@ -27,7 +27,7 @@ This is the **same StepUp app** as on Android, built for iPhone. It's installed 
 5. Wait for **Done**.
 6. On the iPhone, go to **Settings → General → VPN & Device Management**, tap your Apple ID, then tap **Trust**.
 7. Still on the iPhone, go to **Settings → Privacy & Security → Developer Mode**, turn it **On**, and restart when asked. This is only needed the first time.
-8. Open **StepUp** and allow **Apple Health** when it asks.
+8. Open **Streakr** and allow **Apple Health** when it asks.
 
 ## D. Every 7 days: refresh
 - **Easiest:** plug in the phone, open Sideloadly, and do **C3–C5** again with the same StepUp.ipa and the same Apple ID. The app and your data stay as they are.

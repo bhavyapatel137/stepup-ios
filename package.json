@@ -12,10 +12,13 @@
     "expo-dev-client": "~58.0.22",
     "expo-keep-awake": "~58.0.4",
     "expo-linking": "~58.0.17",
+    "expo-location": "~58.0.24",
     "expo-notifications": "~58.1.10",
     "expo-router": "~58.0.33",
     "expo-sensors": "~58.0.5",
+    "expo-splash-screen": "~58.0.15",
     "expo-status-bar": "~58.0.5",
+    "expo-task-manager": "~58.0.15",
     "expo-updates": "~58.0.23",
     "express": "^5.3.0",
     "pg": "^8.23.1",
@@ -26,6 +29,7 @@
     "react-native-nitro-modules": "^0.37.2",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-screens": "~4.30.1",
+    "react-native-svg": "15.16.0",
     "react-native-web": "^0.21.4"
   },
   "devDependencies": {
@@ -39,7 +43,7 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/lib/rules.test.ts src/lib/vitals.test.ts server/server.test.mjs server/groups.test.mjs",
+    "test": "node --test src/lib/rules.test.ts src/lib/vitals.test.ts src/lib/gps.test.ts server/server.test.mjs server/groups.test.mjs server/rooms.test.mjs src/lib/runRooms.test.ts",
     "build:web": "expo export --platform web",
     "serve": "node server/index.mjs",
     "update:app": "eas update --channel preview --environment preview --non-interactive"
