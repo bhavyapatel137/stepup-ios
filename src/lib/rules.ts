@@ -82,8 +82,10 @@ export type Profile = {
   reminderHour: number | null;
   /** Run room reminders: the evening before and 30 minutes before each run. */
   runReminders: boolean;
+  /** A notification with the split at every km of a GPS walk or run (phone app). */
+  kmAlerts: boolean;
 };
-export const DEFAULT_PROFILE: Profile = { heightCm: 170, weightKg: 70, stepGoal: 8000, kcalGoal: 400, reminderHour: null, runReminders: true };
+export const DEFAULT_PROFILE: Profile = { heightCm: 170, weightKg: 70, stepGoal: 8000, kcalGoal: 400, reminderHour: null, runReminders: true, kmAlerts: true };
 
 export function estimateDistanceKm(steps: number, p: Profile): number {
   const strideM = (p.heightCm * 0.415) / 100;
@@ -133,6 +135,8 @@ export type Workout = {
   maxKmh?: number;
   /** Simplified route as [lat, lon] pairs. */
   route?: [number, number][];
+  /** Seconds for each full km (walks and runs). */
+  splits?: number[];
   verdict?: import('./gps.ts').WorkoutVerdict;
 };
 

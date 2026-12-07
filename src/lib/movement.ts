@@ -21,7 +21,10 @@ export async function loadPoints(_day: string): Promise<GpsPoint[]> {
 let route: GpsPoint[] = [];
 let watchId: number | null = null;
 
-export async function startRoute(): Promise<string | null> {
+export type RouteOptions = { kmAlerts?: boolean; targetKm?: number };
+
+/** Km alerts need the phone app (notifications from the location task); the web ignores them. */
+export async function startRoute(_opts: RouteOptions = {}): Promise<string | null> {
   const geo = typeof navigator !== 'undefined' ? navigator.geolocation : undefined;
   if (!geo) return 'This browser has no location access.';
   if (watchId !== null) geo.clearWatch(watchId);

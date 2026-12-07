@@ -11,3 +11,9 @@ export async function cancelReminders(): Promise<void> {}
 export async function syncRunReminders(_plan: import('./runRooms').ReminderItem[], _ask: boolean): Promise<boolean> {
   return false;
 }
+
+export async function prepareKmAlerts(): Promise<boolean> {
+  return false;
+}
+
+export async function kmAlert(_title: string, _body: string): Promise<void> {}

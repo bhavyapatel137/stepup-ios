@@ -4,8 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { Button, Card, Chip, colors, confirm, Muted, TestModeBanner, Title } from '@/components/ui';
 import { ApiError, getMe, setMyName } from '@/lib/account';
-import { remindersSupported, syncRunReminders } from '@/lib/reminders';
+import { prepareKmAlerts, remindersSupported, syncRunReminders } from '@/lib/reminders';
 import { createRoom, joinRoom, listRooms, type RoomSummary, type Streak } from '@/lib/rooms';
+import { inRange, runTotals, weekStart } from '@/lib/runStats';
 import { useStore } from '@/lib/store';
 import { addDays, dateKey } from '@/lib/rules';
 import {
@@ -115,6 +116,19 @@ export default function RunRooms() {
     setProfile({ ...state.profile, runReminders: on });
   };
 
+  const toggleKmAlerts = async (on: boolean) => {
+    if (on && !(await prepareKmAlerts().catch(() => false))) {
+      setError('Notifications are off for Streakr. Allow them in your phone settings to get km alerts.');
+      return;
+    }
+    setProfile({ ...state.profile, kmAlerts: on });
+  };
+
+  const week = useMemo(() => {
+    const now = new Date();
+    return runTotals(inRange(state.workouts, weekStart(now), new Date(now.getTime() + 86400000)));
+  }, [state.workouts]);
+
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -174,6 +188,17 @@ export default function RunRooms() {
         </Card>
       )}
       {streak && (rooms?.length ?? 0) > 0 && <StreakCard streak={streak} />}
+      <Pressable style={s.statsLink} onPress={() => router.push('/stats')} accessibilityRole="button">
+        <View style={{ flex: 1 }}>
+          <Text style={s.statsTitle}>📈 Your running</Text>
+          <Muted>
+            {week.runs
+              ? `This week: ${week.runs} ${week.runs === 1 ? 'run' : 'runs'} · ${week.km.toFixed(1)} km. Bests, splits and your monthly Wrapped.`
+              : 'Totals, personal bests and your monthly Wrapped to share.'}
+          </Muted>
+        </View>
+        <Text style={s.chev}>›</Text>
+      </Pressable>
       <Card>
         <Title>🏃 Run rooms</Title>
         <Muted>
@@ -247,6 +272,15 @@ export default function RunRooms() {
               <Muted>8 PM the evening before, and 30 minutes before each run.</Muted>
             </View>
             <Switch value={remindersOn} onValueChange={toggleReminders} />
+          </View>
+        )}
+        {remindersSupported && (
+          <View style={s.remRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={s.remTitle}>🏃 Km alerts</Text>
+              <Muted>A ding and your split at every km of a run, even with the screen locked.</Muted>
+            </View>
+            <Switch value={state.profile.kmAlerts} onValueChange={toggleKmAlerts} />
           </View>
         )}
       </Card>
@@ -391,6 +425,17 @@ function StreakCard({ streak }: { streak: Streak }) {
 
 const s = StyleSheet.create({
   streakRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  statsLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.card,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 16,
+    marginBottom: 12,
+  },
+  statsTitle: { fontSize: 16, fontWeight: '700', color: colors.text, marginBottom: 2 },
   streakNum: { fontSize: 40, fontWeight: '800', color: colors.brand },
   streakLbl: { fontSize: 12, fontWeight: '700', color: colors.muted },
   badges: { flexDirection: 'row', gap: 8, marginTop: 6 },
